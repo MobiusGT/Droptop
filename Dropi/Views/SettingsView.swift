@@ -8,7 +8,6 @@ struct SettingsView: View {
 
     @State private var isThemesExpanded = false
     @State private var isRecordingHotkey = false
-    @State private var hasAccessibility = Permissions.isAccessibilityGranted
 
     private let themeColumns = [
         GridItem(.flexible(), spacing: 7),
@@ -41,12 +40,13 @@ struct SettingsView: View {
         )
         .preferredColorScheme(palette.preferredColorScheme)
         .onAppear {
-            hasAccessibility = Permissions.isAccessibilityGranted
+            settings.refreshLaunchAtLoginStatus()
             ShelfManager.shared?.refreshPermissionsIfNeeded()
         }
         .onDisappear {
             if isRecordingHotkey {
                 isRecordingHotkey = false
+                settings.isRecordingHotkey = false
                 onKeyFocusChange(false)
             }
         }
@@ -550,7 +550,7 @@ struct SettingsView: View {
             settingsToggle("Keyboard shortcut", icon: "keyboard", isOn: $settings.hotkeyEnabled)
 
             if settings.hotkeyEnabled {
-                HStack {
+                HStack(spacing: 6) {
                     Text("Shortcut")
                         .font(.system(size: 11.5))
                         .foregroundStyle(palette.secondaryTextColor)
@@ -559,6 +559,7 @@ struct SettingsView: View {
 
                     Button {
                         isRecordingHotkey.toggle()
+                        settings.isRecordingHotkey = isRecordingHotkey
                         onKeyFocusChange(isRecordingHotkey)
                     } label: {
                         Text(isRecordingHotkey ? "Press keys…" : settings.hotkeyDisplayString)
@@ -577,33 +578,72 @@ struct SettingsView: View {
                             .hoverDarken(in: RoundedRectangle(cornerRadius: 6))
                     }
                     .buttonStyle(.plain)
+                    .help("Click to record a new global shortcut (Esc to cancel)")
+
+                    Button {
+                        if isRecordingHotkey {
+                            isRecordingHotkey = false
+                            settings.isRecordingHotkey = false
+                            onKeyFocusChange(false)
+                        }
+                        settings.resetHotkeyToDefault()
+                    } label: {
+                        Text("Reset")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(palette.secondaryTextColor)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 4)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6)
+                                    .fill(palette.controlFill)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6)
+                                    .strokeBorder(palette.borderColor, lineWidth: 1)
+                            )
+                            .hoverDarken(in: RoundedRectangle(cornerRadius: 6))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(settings.hotkeyShortcut.isDefault)
+                    .opacity(settings.hotkeyShortcut.isDefault ? 0.45 : 1.0)
+                    .help("Reset shortcut to Option+Shift+D")
                 }
                 .padding(.horizontal, 10)
                 .background(
-                    HotkeyRecorder(isRecording: $isRecordingHotkey) { keyCode, modifiers in
-                        settings.updateHotkey(keyCode: keyCode, modifiers: modifiers)
-                        onKeyFocusChange(false)
-                    }
+                    HotkeyRecorder(
+                        isRecording: $isRecordingHotkey,
+                        onRecord: { keyCode, modifiers in
+                            settings.updateHotkey(keyCode: keyCode, modifiers: modifiers)
+                            settings.isRecordingHotkey = false
+                            onKeyFocusChange(false)
+                        },
+                        onCancel: {
+                            isRecordingHotkey = false
+                            settings.isRecordingHotkey = false
+                            onKeyFocusChange(false)
+                        }
+                    )
                 )
 
-                if !hasAccessibility {
-                    HStack(spacing: 6) {
-                        Image(systemName: "info.circle")
+                if let hotkeyError = settings.hotkeyRegistrationError {
+                    HStack(alignment: .top, spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle")
                             .font(.system(size: 10.5))
                             .foregroundStyle(palette.secondaryTextColor)
-                        Text("Global hotkey needs Accessibility (edge drag works without it).")
+                            .padding(.top, 1)
+                        Text(hotkeyError)
                             .font(.system(size: 10))
                             .foregroundStyle(palette.secondaryTextColor)
-                        Spacer()
-                        Button("Grant") {
-                            Permissions.requestAccessibility()
-                        }
-                        .font(.system(size: 10, weight: .medium))
-                        .buttonStyle(.bordered)
-                        .controlSize(.mini)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     .padding(.horizontal, 10)
                     .padding(.top, 2)
+                } else {
+                    Text("Summons a shelf under the cursor (default \(HotkeyShortcut.defaultShortcut.displayString)).")
+                        .font(.system(size: 10))
+                        .foregroundStyle(palette.secondaryTextColor)
+                        .padding(.horizontal, 10)
+                        .padding(.top, 2)
                 }
             }
         }
@@ -616,7 +656,29 @@ struct SettingsView: View {
             sectionLabel("General")
 
             settingsToggle("Show menu bar icon", icon: "menubar.rectangle", isOn: $settings.showMenuBarIcon)
-            settingsToggle("Launch at login", icon: "power", isOn: $settings.launchAtLogin)
+            settingsToggle("Launch at Login", icon: "power", isOn: $settings.launchAtLogin)
+
+            if let statusMessage = settings.launchAtLoginStatusMessage {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(palette.secondaryTextColor)
+                        .padding(.top, 1)
+                    Text(statusMessage)
+                        .font(.system(size: 10))
+                        .foregroundStyle(palette.secondaryTextColor)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    Button("Login Items") {
+                        settings.openLoginItemsSettings()
+                    }
+                    .font(.system(size: 10, weight: .medium))
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                }
+                .padding(.horizontal, 10)
+                .padding(.top, 2)
+            }
         }
     }
 
@@ -690,28 +752,40 @@ struct SettingsView: View {
 struct HotkeyRecorder: NSViewRepresentable {
     @Binding var isRecording: Bool
     let onRecord: (UInt16, NSEvent.ModifierFlags) -> Void
+    let onCancel: () -> Void
 
-    func makeNSView(context: Context) -> NSView {
+    func makeNSView(context: Context) -> HotkeyRecorderView {
         let view = HotkeyRecorderView()
-        view.onRecord = { [self] keyCode, modifiers in
-            onRecord(keyCode, modifiers)
-            isRecording = false
-        }
+        configureCallbacks(on: view)
         context.coordinator.view = view
         return view
     }
 
-    func updateNSView(_ nsView: NSView, context: Context) {
-        if let view = context.coordinator.view {
-            if isRecording {
-                view.startRecording()
-            } else {
-                view.stopRecording()
-            }
+    func updateNSView(_ nsView: HotkeyRecorderView, context: Context) {
+        configureCallbacks(on: nsView)
+        if isRecording {
+            nsView.startRecording()
+        } else {
+            nsView.stopRecording()
         }
     }
 
+    static func dismantleNSView(_ nsView: HotkeyRecorderView, coordinator: Coordinator) {
+        nsView.stopRecording()
+    }
+
     func makeCoordinator() -> Coordinator { Coordinator() }
+
+    private func configureCallbacks(on view: HotkeyRecorderView) {
+        view.onRecord = { keyCode, modifiers in
+            isRecording = false
+            onRecord(keyCode, modifiers)
+        }
+        view.onCancel = {
+            isRecording = false
+            onCancel()
+        }
+    }
 
     final class Coordinator {
         var view: HotkeyRecorderView?
@@ -720,6 +794,7 @@ struct HotkeyRecorder: NSViewRepresentable {
 
 final class HotkeyRecorderView: NSView {
     var onRecord: ((UInt16, NSEvent.ModifierFlags) -> Void)?
+    var onCancel: (() -> Void)?
     private var monitor: Any?
 
     func startRecording() {
@@ -727,9 +802,15 @@ final class HotkeyRecorderView: NSView {
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             let relevant: NSEvent.ModifierFlags = [.command, .shift, .option, .control]
             let modifiers = event.modifierFlags.intersection(relevant)
-            guard !modifiers.isEmpty else { return event }
-            self?.onRecord?(event.keyCode, modifiers)
+            if event.keyCode == 53 && modifiers.isEmpty {
+                self?.stopRecording()
+                self?.onCancel?()
+                return nil
+            }
+            let candidate = HotkeyShortcut(keyCode: event.keyCode, modifiers: modifiers)
+            guard candidate.isValid else { return event }
             self?.stopRecording()
+            self?.onRecord?(candidate.keyCode, candidate.modifierFlags)
             return nil
         }
     }

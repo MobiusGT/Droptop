@@ -17,9 +17,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         ProcessInfo.processInfo.disableSuddenTermination()
         NSApp.setActivationPolicy(.accessory)
         ShelfStore.cleanupAllStagingDirectories()
-        shelfManager = ShelfManager()
+        let demoConfig = DemoModeConfiguration.current
+        if demoConfig.forceDarkMode {
+            NSApp.appearance = NSAppearance(named: .darkAqua)
+        }
+        shelfManager = ShelfManager(startTriggers: !demoConfig.isEnabled)
         setupMenuBar()
         bindSettings()
+        if demoConfig.isEnabled {
+            _ = shelfManager?.presentDemoShelf(configuration: demoConfig)
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {

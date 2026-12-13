@@ -163,6 +163,7 @@ final class ShelfManager {
         }
         cancellables.removeAll()
         ShelfQuickLookController.shared.closeAndCleanup(synchronous: true)
+        ShelfSharingCoordinator.shared.clearAll()
         FilenameTooltipController.shared.hide()
         hideSnapPreview()
         triggerEngine.stop()
@@ -227,7 +228,7 @@ final class ShelfManager {
         case .shake(let location):
             showForShake(at: location)
         case .hotkey(let location):
-            toggleOrCreateManual(near: location)
+            _ = summonShelfAtCursor(at: location)
         }
     }
 
@@ -311,6 +312,126 @@ final class ShelfManager {
         } else {
             createManualShelf(near: location)
         }
+    }
+
+    /// Summons a shelf directly under `location` (clamped strictly inside that display's
+    /// `visibleFrame` via `DisplayGeometry`), reusing an empty shelf when available or
+    /// dismissing an unpinned empty shelf already positioned under the cursor.
+    @discardableResult
+    func summonShelfAtCursor(at location: NSPoint = NSEvent.mouseLocation) -> ShelfInstance? {
+        guard let screen = DisplayGeometry.screen(containing: location) ?? NSScreen.screens.first else {
+            return nil
+        }
+
+        let display = DisplayDescriptor(
+            id: 0,
+            frame: screen.frame,
+            visibleFrame: screen.visibleFrame,
+            isPrimary: NSScreen.screens.first == screen
+        )
+        let closestEdge: ScreenEdge = location.x < screen.visibleFrame.midX ? .left : .right
+
+        if let existingUnderCursor = shelves.first(where: {
+            $0.isVisible && !$0.isAutoHidden && $0.panel.frame.contains(location)
+        }) {
+            if existingUnderCursor.store.items.isEmpty && !existingUnderCursor.store.isPinned {
+                closeShelf(id: existingUnderCursor.id)
+                return nil
+            }
+            existingUnderCursor.panel.prepareForShow()
+            existingUnderCursor.panel.orderFrontRegardless()
+            return existingUnderCursor
+        }
+
+        let emptySize = NSSize(
+            width: Constants.Shelf.width,
+            height: Constants.Shelf.preferredHeight(forItemCount: 0)
+        )
+        let targetFrame = HotkeyShortcut.cursorAnchoredShelfFrame(
+            size: emptySize,
+            cursorLocation: location,
+            in: display,
+            margin: Constants.Shelf.edgeMargin
+        )
+
+        if let emptyShelf = shelves.first(where: { $0.store.items.isEmpty }) {
+            emptyShelf.pendingDropGraceTask?.cancel()
+            emptyShelf.pendingDropGraceTask = nil
+            emptyShelf.pendingAutoHideTask?.cancel()
+            emptyShelf.pendingAutoHideTask = nil
+            emptyShelf.dockedScreen = screen
+            emptyShelf.dockedEdge = closestEdge
+            emptyShelf.isDockedToEdge = false
+            emptyShelf.isAutoHidden = false
+            emptyShelf.openedTemporarilyForDrag = false
+            emptyShelf.expandedFrame = targetFrame
+            emptyShelf.visibilityGeneration &+= 1
+            emptyShelf.panel.prepareForShow()
+            emptyShelf.panel.setFrame(targetFrame, display: true)
+            emptyShelf.panel.alphaValue = 1.0
+            emptyShelf.panel.orderFrontRegardless()
+            updateAutoHideWatchdog()
+            return emptyShelf
+        }
+
+        return createAndPresentShelf(
+            edge: closestEdge,
+            preferredCenterY: location.y,
+            on: screen,
+            temporaryForDrag: false,
+            anchoredFrameOverride: targetFrame
+        )
+    }
+
+    /// Populates and presents a deterministic mock shelf for `--demo-mode` / `--demo-dark`
+    /// launches without touching live user files or persisting settings mutations.
+    @discardableResult
+    func presentDemoShelf(configuration: DemoModeConfiguration) -> ShelfInstance? {
+        guard let screen = NSScreen.screens.first else { return nil }
+
+        AppSettings.shared.applyDemoOverrides(forceDarkMode: configuration.forceDarkMode)
+        if configuration.forceDarkMode {
+            NSApp.appearance = NSAppearance(named: .darkAqua)
+        }
+
+        let shelf = createAndPresentShelf(
+            edge: .right,
+            preferredCenterY: screen.visibleFrame.midY,
+            on: screen,
+            temporaryForDrag: false
+        )
+
+        let demoItems = DemoModeSeedCatalog.makeShelfItems(in: shelf.store.stagingDirectory)
+        if !demoItems.isEmpty {
+            shelf.store.addMany(demoItems)
+        }
+
+        shelf.pendingDropGraceTask?.cancel()
+        shelf.pendingDropGraceTask = nil
+        shelf.pendingAutoHideTask?.cancel()
+        shelf.pendingAutoHideTask = nil
+        shelf.isAutoHidden = false
+
+        let finalSize = NSSize(
+            width: Constants.Shelf.width,
+            height: Constants.Shelf.preferredHeight(forItemCount: shelf.store.items.count)
+        )
+        let finalFrame = computeDockedFrame(
+            size: finalSize,
+            edge: .right,
+            preferredCenterY: screen.visibleFrame.midY,
+            on: screen,
+            excluding: shelf.id
+        )
+        shelf.expandedFrame = finalFrame
+        shelf.panel.prepareForShow()
+        shelf.panel.setFrame(finalFrame, display: true)
+        shelf.panel.alphaValue = 1.0
+        if configuration.forceDarkMode {
+            shelf.panel.appearance = NSAppearance(named: .darkAqua)
+        }
+        shelf.panel.orderFrontRegardless()
+        return shelf
     }
 
     @discardableResult
@@ -530,7 +651,8 @@ final class ShelfManager {
                   !shelf.isDragHovered,
                   !shelf.isDropTargeted,
                   SelfDragState.sourceShelfID != shelf.id,
-                  !ShelfQuickLookController.shared.isPreviewing(shelfID: shelf.id) else {
+                  !ShelfQuickLookController.shared.isPreviewing(shelfID: shelf.id),
+                  !ShelfSharingCoordinator.shared.isInteractionActive(forShelfID: shelf.id) else {
                 continue
             }
             shelf.isHovered = false
@@ -557,7 +679,8 @@ final class ShelfManager {
                   !shelf.isDragHovered,
                   !shelf.isDropTargeted,
                   SelfDragState.sourceShelfID != shelf.id,
-                  !ShelfQuickLookController.shared.isPreviewing(shelfID: shelf.id) else {
+                  !ShelfQuickLookController.shared.isPreviewing(shelfID: shelf.id),
+                  !ShelfSharingCoordinator.shared.isInteractionActive(forShelfID: shelf.id) else {
                 continue
             }
 
@@ -776,7 +899,8 @@ final class ShelfManager {
               !shelf.isDropTargeted,
               !shelf.openedTemporarilyForDrag,
               SelfDragState.sourceShelfID != shelf.id,
-              !ShelfQuickLookController.shared.isPreviewing(shelfID: shelf.id) else {
+              !ShelfQuickLookController.shared.isPreviewing(shelfID: shelf.id),
+              !ShelfSharingCoordinator.shared.isInteractionActive(forShelfID: shelf.id) else {
             updateAutoHideWatchdog()
             return
         }
@@ -977,7 +1101,8 @@ final class ShelfManager {
         edge: ScreenEdge,
         preferredCenterY: CGFloat,
         on screen: NSScreen,
-        temporaryForDrag: Bool
+        temporaryForDrag: Bool,
+        anchoredFrameOverride: NSRect? = nil
     ) -> ShelfInstance {
         ShelfStore.pruneRetained()
         let number = nextAvailableShelfNumber()
@@ -995,14 +1120,25 @@ final class ShelfManager {
             width: Constants.Shelf.width,
             height: Constants.Shelf.preferredHeight(forItemCount: 0)
         )
-        let targetFrame = computeDockedFrame(
-            size: initialSize,
-            edge: edge,
-            preferredCenterY: preferredCenterY,
-            on: screen,
-            excluding: store.id
-        )
-        let startFrame = offscreenStartFrame(from: targetFrame, edge: edge, on: screen)
+        let targetFrame: NSRect
+        let startFrame: NSRect
+        if let anchoredFrameOverride {
+            targetFrame = DisplayGeometry.clampShelfFrame(
+                anchoredFrameOverride,
+                toVisibleFrame: screen.visibleFrame,
+                margin: Constants.Shelf.edgeMargin
+            )
+            startFrame = targetFrame
+        } else {
+            targetFrame = computeDockedFrame(
+                size: initialSize,
+                edge: edge,
+                preferredCenterY: preferredCenterY,
+                on: screen,
+                excluding: store.id
+            )
+            startFrame = offscreenStartFrame(from: targetFrame, edge: edge, on: screen)
+        }
 
         let panel = ShelfWindow(
             shelfID: store.id,
@@ -1041,6 +1177,9 @@ final class ShelfManager {
             expandedFrame: targetFrame
         )
         shelf.openedTemporarilyForDrag = temporaryForDrag
+        if anchoredFrameOverride != nil {
+            shelf.isDockedToEdge = false
+        }
 
         panel.onManualMoveBegan = { [weak self, weak shelf] in
             guard let self, let shelf else { return }
@@ -1165,7 +1304,7 @@ final class ShelfManager {
             panel.animator().alphaValue = 1.0
         }
 
-        if !temporaryForDrag {
+        if !temporaryForDrag && anchoredFrameOverride == nil {
             scheduleAutoHideIfEligible(shelf, delay: Constants.Shelf.postDropPeekGrace)
         }
 
@@ -1239,6 +1378,7 @@ final class ShelfManager {
                 shelf.cancellables.removeAll()
                 shelf.store.cancelAllMetadataTasks()
                 ShelfQuickLookController.shared.purgeAnchors(forShelfID: shelf.id)
+                ShelfSharingCoordinator.shared.clearState(forShelfID: shelf.id)
                 shelf.panel.teardown()
                 shelf.store.cleanupStagingDirectory()
                 ShelfStore.pruneRetained()

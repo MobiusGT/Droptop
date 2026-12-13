@@ -373,6 +373,16 @@ struct ShelfItemRowView: View {
                 .strokeBorder(isSelected ? palette.accentColor.opacity(0.60) : Color.clear, lineWidth: 1)
         )
         .contentShape(RoundedRectangle(cornerRadius: 9))
+        .overlay(
+            ShelfItemContextMenuOverlay(
+                shelfID: shelfID,
+                item: item,
+                isAutoHidden: isAutoHidden,
+                onQuickLook: onQuickLook,
+                onRemove: onRemove,
+                onSelectAll: onSelectAll
+            )
+        )
         .onDisappear {
             FilenameTooltipController.shared.hide(forToken: item.id)
         }
@@ -462,5 +472,263 @@ struct ShelfItemRowView: View {
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(tint)
         }
+    }
+}
+
+/// Topmost context-menu-only AppKit overlay for a shelf row so right-click and Control+Click
+/// anywhere on the row open one unified, duplicate-free `NSMenu` (with Reveal in Finder,
+/// Copy Path, async off-`@MainActor` Compress as ZIP, and native Share / AirDrop…) while
+/// returning `nil` from `hitTest(_:)` for all left-clicks, drags, hovers, and button taps.
+private struct ShelfItemContextMenuOverlay: NSViewRepresentable {
+    let shelfID: UUID
+    let item: ShelfItem
+    let isAutoHidden: Bool
+    let onQuickLook: () -> Void
+    let onRemove: () -> Void
+    let onSelectAll: () -> Void
+
+    func makeNSView(context: Context) -> ShelfItemContextMenuOverlayNSView {
+        ShelfItemContextMenuOverlayNSView()
+    }
+
+    func updateNSView(_ nsView: ShelfItemContextMenuOverlayNSView, context: Context) {
+        nsView.shelfID = shelfID
+        nsView.item = item
+        nsView.isAutoHidden = isAutoHidden
+        nsView.onQuickLook = onQuickLook
+        nsView.onRemove = onRemove
+        nsView.onSelectAll = onSelectAll
+    }
+}
+
+private final class ShelfItemContextMenuOverlayNSView: NSView, NSMenuDelegate {
+    var shelfID: UUID = UUID()
+    var item: ShelfItem?
+    var isAutoHidden: Bool = false
+    var onQuickLook: (() -> Void)?
+    var onRemove: (() -> Void)?
+    var onSelectAll: (() -> Void)?
+
+    private var lastContextClickPoint: NSPoint?
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        true
+    }
+
+    private static func isContextMenuEvent(_ event: NSEvent?) -> Bool {
+        guard let event else { return false }
+        if event.type == .rightMouseDown {
+            return true
+        }
+        if event.type == .leftMouseDown {
+            let relevant: NSEvent.ModifierFlags = [.control, .command, .option, .shift]
+            return event.modifierFlags.intersection(relevant) == .control
+        }
+        return false
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard !isAutoHidden, !isHidden, alphaValue > 0, let superview else {
+            return nil
+        }
+        let localPoint = convert(point, from: superview)
+        guard bounds.contains(localPoint) else {
+            return nil
+        }
+        return Self.isContextMenuEvent(NSApp.currentEvent) ? self : nil
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        lastContextClickPoint = convert(event.locationInWindow, from: nil)
+        super.rightMouseDown(with: event)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard Self.isContextMenuEvent(event) else {
+            super.mouseDown(with: event)
+            return
+        }
+        lastContextClickPoint = convert(event.locationInWindow, from: nil)
+        if let contextMenu = menu(for: event) {
+            NSMenu.popUpContextMenu(contextMenu, with: event, for: self)
+        }
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        guard let item else { return nil }
+        FilenameTooltipController.shared.hide()
+        lastContextClickPoint = convert(event.locationInWindow, from: nil)
+
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        menu.delegate = self
+
+        let quickLookItem = NSMenuItem(
+            title: "Quick Look",
+            action: #selector(handleQuickLook),
+            keyEquivalent: ""
+        )
+        quickLookItem.target = self
+        menu.addItem(quickLookItem)
+
+        if item.canOpen {
+            let openItem = NSMenuItem(
+                title: "Open",
+                action: #selector(handleOpen),
+                keyEquivalent: ""
+            )
+            openItem.target = self
+            menu.addItem(openItem)
+        }
+
+        let revealItem = NSMenuItem(
+            title: "Reveal in Finder",
+            action: #selector(handleRevealInFinder),
+            keyEquivalent: ""
+        )
+        revealItem.target = self
+        revealItem.isEnabled = item.canRevealInFinder
+        menu.addItem(revealItem)
+
+        menu.addItem(.separator())
+
+        let copyItem = NSMenuItem(
+            title: "Copy",
+            action: #selector(handleCopy),
+            keyEquivalent: ""
+        )
+        copyItem.target = self
+        menu.addItem(copyItem)
+
+        let copyPathItem = NSMenuItem(
+            title: "Copy Path",
+            action: #selector(handleCopyPath),
+            keyEquivalent: ""
+        )
+        copyPathItem.target = self
+        copyPathItem.isEnabled = (item.copyablePathString != nil)
+        menu.addItem(copyPathItem)
+
+        let compressItem = NSMenuItem(
+            title: "Compress as ZIP",
+            action: #selector(handleCompressAsZIP),
+            keyEquivalent: ""
+        )
+        compressItem.target = self
+        compressItem.isEnabled = true
+        menu.addItem(compressItem)
+
+        let shareItem = NSMenuItem(
+            title: "Share / AirDrop…",
+            action: #selector(handleShare),
+            keyEquivalent: ""
+        )
+        shareItem.target = self
+        shareItem.isEnabled = !item.shareableItems.isEmpty
+        menu.addItem(shareItem)
+
+        if item.canSaveAsFile {
+            let ext = item.suggestedExportFilename.split(separator: ".").last.map(String.init) ?? "file"
+            let saveItem = NSMenuItem(
+                title: "Save as .\(ext) File…",
+                action: #selector(handleSaveAsFile),
+                keyEquivalent: ""
+            )
+            saveItem.target = self
+            menu.addItem(saveItem)
+        }
+
+        menu.addItem(.separator())
+
+        let selectAllItem = NSMenuItem(
+            title: "Select All in Shelf",
+            action: #selector(handleSelectAll),
+            keyEquivalent: ""
+        )
+        selectAllItem.target = self
+        menu.addItem(selectAllItem)
+
+        let removeItem = NSMenuItem(
+            title: "Remove from Shelf",
+            action: #selector(handleRemove),
+            keyEquivalent: ""
+        )
+        removeItem.target = self
+        menu.addItem(removeItem)
+
+        return menu
+    }
+
+    // MARK: - NSMenuDelegate
+
+    func menuWillOpen(_ menu: NSMenu) {
+        ShelfSharingCoordinator.shared.beginContextMenu(forShelfID: shelfID)
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        ShelfSharingCoordinator.shared.endContextMenu(forShelfID: shelfID)
+    }
+
+    // MARK: - Actions
+
+    @objc private func handleQuickLook() {
+        onQuickLook?()
+    }
+
+    @objc private func handleOpen() {
+        item?.openItem()
+    }
+
+    @objc private func handleRevealInFinder() {
+        item?.revealInFinder()
+    }
+
+    @objc private func handleCopy() {
+        item?.copyToGeneralPasteboard()
+    }
+
+    @objc private func handleCopyPath() {
+        _ = item?.copyPathToGeneralPasteboard()
+    }
+
+    @objc private func handleCompressAsZIP() {
+        guard let item else { return }
+        ShelfItemArchiveAction.compressItem(item, shelfID: shelfID)
+    }
+
+    @objc private func handleShare() {
+        guard let item else { return }
+        let anchorPoint = lastContextClickPoint ?? NSPoint(x: bounds.midX, y: bounds.midY)
+        let clampedX = min(max(anchorPoint.x - 1, bounds.minX), max(bounds.minX, bounds.maxX - 2))
+        let clampedY = min(max(anchorPoint.y - 1, bounds.minY), max(bounds.minY, bounds.maxY - 2))
+        let anchorRect = NSRect(x: clampedX, y: clampedY, width: 2, height: 2)
+        let targetShelfID = shelfID
+
+        // Reserve sharing session before `menuDidClose` runs so Auto-Hide cannot fire in the gap.
+        ShelfSharingCoordinator.shared.reserveSharingSession(forShelfID: targetShelfID)
+        DispatchQueue.main.async { [weak self] in
+            guard let self else {
+                ShelfSharingCoordinator.shared.clearState(forShelfID: targetShelfID)
+                return
+            }
+            ShelfSharingCoordinator.shared.presentSharePicker(
+                for: item,
+                shelfID: targetShelfID,
+                anchorView: self,
+                anchorRect: anchorRect
+            )
+        }
+    }
+
+    @objc private func handleSaveAsFile() {
+        item?.saveAsFile()
+    }
+
+    @objc private func handleSelectAll() {
+        onSelectAll?()
+    }
+
+    @objc private func handleRemove() {
+        onRemove?()
     }
 }

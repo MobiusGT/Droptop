@@ -34,6 +34,9 @@ final class TriggerEngine {
     func start() {
         guard !isStarted else { return }
         isStarted = true
+        hotkey.onRegistrationStatusChanged = { message in
+            AppSettings.shared.hotkeyRegistrationError = message
+        }
         applySettings()
         triggers.forEach { $0.start() }
         syncDragMonitorState(edgeEnabled: edge.isEnabled, shakeEnabled: shake.isEnabled)
@@ -42,6 +45,8 @@ final class TriggerEngine {
 
     func stop() {
         isStarted = false
+        hotkey.onRegistrationStatusChanged = nil
+        AppSettings.shared.hotkeyRegistrationError = nil
         triggers.forEach { $0.stop() }
         GlobalDragMonitor.shared.stop()
         cancellables.removeAll()
@@ -81,8 +86,8 @@ final class TriggerEngine {
         edge.isEnabled = settings.edgeEnabled
         shake.isEnabled = settings.shakeEnabled
         hotkey.isEnabled = settings.hotkeyEnabled
-        hotkey.keyCode = settings.hotkeyKeyCode
-        hotkey.modifiers = settings.modifierFlags
+        hotkey.isSuspendedForRecording = settings.isRecordingHotkey
+        hotkey.shortcut = settings.hotkeyShortcut
     }
 
     private func syncDragMonitorState(edgeEnabled: Bool, shakeEnabled: Bool) {
@@ -134,17 +139,17 @@ final class TriggerEngine {
             }
             .store(in: &cancellables)
 
-        settings.$hotkeyKeyCode
+        settings.$hotkeyShortcut
             .dropFirst()
-            .sink { [weak self] keyCode in
-                self?.hotkey.keyCode = keyCode
+            .sink { [weak self] shortcut in
+                self?.hotkey.shortcut = shortcut
             }
             .store(in: &cancellables)
 
-        settings.$hotkeyModifiers
+        settings.$isRecordingHotkey
             .dropFirst()
-            .sink { [weak self] modifiers in
-                self?.hotkey.modifiers = NSEvent.ModifierFlags(rawValue: UInt(modifiers))
+            .sink { [weak self] isRecording in
+                self?.hotkey.isSuspendedForRecording = isRecording
             }
             .store(in: &cancellables)
     }

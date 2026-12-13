@@ -42,7 +42,11 @@ final class AppSettings: ObservableObject {
     }
     /// Auto Hide: tucks inactive shelves away into the docked screen edge.
     @Published var autoHideEnabled: Bool {
-        didSet { UserDefaults.standard.set(autoHideEnabled, forKey: Keys.autoHideEnabled) }
+        didSet {
+            if !isApplyingEphemeralDemoOverrides {
+                UserDefaults.standard.set(autoHideEnabled, forKey: Keys.autoHideEnabled)
+            }
+        }
     }
     /// Controls how auto-hidden shelves appear while tucked at the screen edge.
     @Published var autoHideTabStyle: AutoHideTabStyle {
@@ -52,45 +56,69 @@ final class AppSettings: ObservableObject {
         }
     }
     @Published var shelfTheme: ShelfTheme {
-        didSet { UserDefaults.standard.set(shelfTheme.rawValue, forKey: Keys.shelfTheme) }
+        didSet {
+            if !isApplyingEphemeralDemoOverrides {
+                UserDefaults.standard.set(shelfTheme.rawValue, forKey: Keys.shelfTheme)
+            }
+        }
     }
     @Published var colorVariationLevel: ColorVariationLevel {
         didSet { UserDefaults.standard.set(colorVariationLevel.rawValue, forKey: Keys.colorVariationLevel) }
     }
     @Published var launchAtLogin: Bool {
         didSet {
-            UserDefaults.standard.set(launchAtLogin, forKey: Keys.launchAtLogin)
-            updateLoginItem()
+            guard !isSyncingLaunchAtLogin, oldValue != launchAtLogin else { return }
+            applyLaunchAtLoginChange(desired: launchAtLogin)
         }
     }
+    @Published private(set) var launchAtLoginStatusMessage: String? = nil
     @Published var showMenuBarIcon: Bool {
         didSet {
             UserDefaults.standard.set(showMenuBarIcon, forKey: Keys.showMenuBarIcon)
             onMenuBarChanged?(showMenuBarIcon)
         }
     }
-    @Published var hotkeyKeyCode: UInt16 {
-        didSet { UserDefaults.standard.set(Int(hotkeyKeyCode), forKey: Keys.hotkeyKeyCode) }
+    @Published var hotkeyShortcut: HotkeyShortcut {
+        didSet {
+            guard oldValue != hotkeyShortcut else { return }
+            HotkeyShortcut.save(hotkeyShortcut, to: UserDefaults.standard)
+        }
     }
-    @Published var hotkeyModifiers: Int {
-        didSet { UserDefaults.standard.set(hotkeyModifiers, forKey: Keys.hotkeyModifiers) }
-    }
+    @Published var isRecordingHotkey: Bool = false
+    @Published var hotkeyRegistrationError: String? = nil
+
+    private var isSyncingLaunchAtLogin = false
+    private var isApplyingEphemeralDemoOverrides = false
 
     var onMenuBarChanged: ((Bool) -> Void)?
 
+    var hotkeyKeyCode: UInt16 {
+        get { hotkeyShortcut.keyCode }
+        set {
+            let candidate = HotkeyShortcut(keyCode: newValue, modifierRawValue: hotkeyShortcut.modifierRawValue)
+            if candidate.isValid {
+                hotkeyShortcut = candidate
+            }
+        }
+    }
+
+    var hotkeyModifiers: Int {
+        get { Int(hotkeyShortcut.modifierRawValue) }
+        set {
+            guard newValue > 0 else { return }
+            let candidate = HotkeyShortcut(keyCode: hotkeyShortcut.keyCode, modifierRawValue: UInt(newValue))
+            if candidate.isValid {
+                hotkeyShortcut = candidate
+            }
+        }
+    }
+
     var modifierFlags: NSEvent.ModifierFlags {
-        NSEvent.ModifierFlags(rawValue: UInt(hotkeyModifiers))
+        hotkeyShortcut.modifierFlags
     }
 
     var hotkeyDisplayString: String {
-        var parts: [String] = []
-        let flags = modifierFlags
-        if flags.contains(.control) { parts.append("⌃") }
-        if flags.contains(.option) { parts.append("⌥") }
-        if flags.contains(.shift) { parts.append("⇧") }
-        if flags.contains(.command) { parts.append("⌘") }
-        parts.append(keyCodeToString(hotkeyKeyCode))
-        return parts.joined()
+        hotkeyShortcut.displayString
     }
 
     func isEdgeAllowed(_ edge: ScreenEdge) -> Bool {
@@ -104,7 +132,6 @@ final class AppSettings: ObservableObject {
     private init() {
         let defaults = UserDefaults.standard
         Self.migrateLegacyPreferencesIfNeeded(into: defaults)
-        let defaultModifiers = NSEvent.ModifierFlags([.command, .shift]).rawValue
 
         edgeEnabled = defaults.object(forKey: Keys.edgeEnabled) as? Bool ?? true
         leftEdgeEnabled = defaults.object(forKey: Keys.leftEdgeEnabled) as? Bool ?? true
@@ -138,36 +165,104 @@ final class AppSettings: ObservableObject {
             shelfTheme = .systemGlass
         }
         colorVariationLevel = Self.resolveColorVariationLevel(in: defaults)
-        launchAtLogin = defaults.object(forKey: Keys.launchAtLogin) as? Bool ?? false
+        let initialLoginStatus = SMAppService.mainApp.status
+        launchAtLogin = (initialLoginStatus == .enabled || initialLoginStatus == .requiresApproval)
+        if initialLoginStatus == .requiresApproval {
+            launchAtLoginStatusMessage = "Approve Droptop in System Settings → General → Login Items."
+        }
         showMenuBarIcon = defaults.object(forKey: Keys.showMenuBarIcon) as? Bool ?? true
-        hotkeyKeyCode = UInt16(defaults.object(forKey: Keys.hotkeyKeyCode) as? Int ?? 49)
-        hotkeyModifiers = defaults.object(forKey: Keys.hotkeyModifiers) as? Int ?? Int(defaultModifiers)
+        hotkeyShortcut = HotkeyShortcut.load(from: defaults)
     }
 
     func updateHotkey(keyCode: UInt16, modifiers: NSEvent.ModifierFlags) {
-        hotkeyKeyCode = keyCode
-        hotkeyModifiers = Int(modifiers.rawValue)
+        let candidate = HotkeyShortcut(keyCode: keyCode, modifiers: modifiers)
+        guard candidate.isValid else { return }
+        hotkeyShortcut = candidate
     }
 
-    private func updateLoginItem() {
-        if launchAtLogin {
-            try? SMAppService.mainApp.register()
-        } else {
-            try? SMAppService.mainApp.unregister()
+    func resetHotkeyToDefault() {
+        hotkeyShortcut = .defaultShortcut
+    }
+
+    func refreshLaunchAtLoginStatus() {
+        let status = SMAppService.mainApp.status
+        setLaunchAtLoginSilently(status == .enabled || status == .requiresApproval)
+        switch status {
+        case .enabled:
+            launchAtLoginStatusMessage = nil
+        case .requiresApproval:
+            launchAtLoginStatusMessage = "Approve Droptop in System Settings → General → Login Items."
+        case .notRegistered, .notFound:
+            launchAtLoginStatusMessage = nil
+        @unknown default:
+            launchAtLoginStatusMessage = nil
         }
     }
 
-    private func keyCodeToString(_ keyCode: UInt16) -> String {
-        let mapping: [UInt16: String] = [
-            0: "A", 1: "S", 2: "D", 3: "F", 4: "H", 5: "G", 6: "Z", 7: "X",
-            8: "C", 9: "V", 11: "B", 12: "Q", 13: "W", 14: "E", 15: "R",
-            16: "Y", 17: "T", 18: "1", 19: "2", 20: "3", 21: "4", 22: "6",
-            23: "5", 24: "=", 25: "9", 26: "7", 27: "-", 28: "8", 29: "0",
-            31: "O", 32: "U", 34: "I", 35: "P", 37: "L", 38: "J", 40: "K",
-            45: "N", 46: "M", 49: "Space", 36: "↩", 48: "⇥", 51: "⌫",
-            53: "⎋", 123: "←", 124: "→", 125: "↓", 126: "↑"
-        ]
-        return mapping[keyCode] ?? "Key\(keyCode)"
+    func openLoginItemsSettings() {
+        SMAppService.openSystemSettingsLoginItems()
+    }
+
+    /// Applies ephemeral in-memory settings for `--demo-mode` / `--demo-dark` launches
+    /// without mutating persisted `UserDefaults` values.
+    func applyDemoOverrides(forceDarkMode: Bool) {
+        isApplyingEphemeralDemoOverrides = true
+        defer { isApplyingEphemeralDemoOverrides = false }
+        autoHideEnabled = false
+        if forceDarkMode {
+            shelfTheme = .systemGlass
+        }
+    }
+
+    private func applyLaunchAtLoginChange(desired: Bool) {
+        do {
+            if desired {
+                try SMAppService.mainApp.register()
+            } else {
+                try SMAppService.mainApp.unregister()
+            }
+            let liveStatus = SMAppService.mainApp.status
+            switch liveStatus {
+            case .enabled:
+                setLaunchAtLoginSilently(true)
+                launchAtLoginStatusMessage = nil
+            case .requiresApproval:
+                setLaunchAtLoginSilently(true)
+                launchAtLoginStatusMessage = "Approve Droptop in System Settings → General → Login Items."
+            case .notRegistered, .notFound:
+                setLaunchAtLoginSilently(false)
+                launchAtLoginStatusMessage = desired
+                    ? "macOS did not enable Launch at Login. Check System Settings → General → Login Items."
+                    : nil
+            @unknown default:
+                setLaunchAtLoginSilently(false)
+                launchAtLoginStatusMessage = desired
+                    ? "Unable to verify Launch at Login status."
+                    : nil
+            }
+        } catch {
+            let liveStatus = SMAppService.mainApp.status
+            let reverted = (liveStatus == .enabled || liveStatus == .requiresApproval)
+            setLaunchAtLoginSilently(reverted)
+            let action = desired ? "enable" : "disable"
+            let detail = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+            if detail.isEmpty {
+                launchAtLoginStatusMessage = "Could not \(action) Launch at Login."
+            } else {
+                launchAtLoginStatusMessage = "Could not \(action) Launch at Login: \(detail)"
+            }
+        }
+    }
+
+    private func setLaunchAtLoginSilently(_ value: Bool) {
+        isSyncingLaunchAtLogin = true
+        if launchAtLogin != value {
+            launchAtLogin = value
+        }
+        if !isApplyingEphemeralDemoOverrides {
+            UserDefaults.standard.set(value, forKey: Keys.launchAtLogin)
+        }
+        isSyncingLaunchAtLogin = false
     }
 
     static func resolveAutoHideEnabled(in defaults: UserDefaults) -> Bool {
