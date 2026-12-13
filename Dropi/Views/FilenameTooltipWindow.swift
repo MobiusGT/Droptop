@@ -119,7 +119,7 @@ final class FilenameTooltipController {
         )
         let textSize = NSSize(width: ceil(measured.width) + 2, height: ceil(measured.height) + 2)
 
-        let screen = ScreenGeometry.screen(containing: cursorPoint) ?? NSScreen.main
+        let screen = DisplayGeometry.screen(containing: cursorPoint) ?? NSScreen.screens.first
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let targetFrame = FilenameTooltipLayout.frame(
             textSize: textSize,

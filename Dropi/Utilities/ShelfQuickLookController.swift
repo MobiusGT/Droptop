@@ -534,7 +534,7 @@ final class ShelfQuickLookController: NSObject, QLPreviewPanelDataSource, QLPrev
         guard let panel = QLPreviewPanel.shared() else { return }
         configurePanel(panel)
 
-        // Ensure Droptop is active (required for `.accessory` apps so `QLPreviewPanel` stays visible)
+        // Ensure Laplace's Box is active (required for `.accessory` apps so `QLPreviewPanel` stays visible)
         // and ensure the shelf window is in the key/main responder chain when `QLPreviewPanel` looks
         // for a controller.
         NSApp.activate(ignoringOtherApps: true)
@@ -705,9 +705,11 @@ final class ShelfQuickLookController: NSObject, QLPreviewPanelDataSource, QLPrev
             closePanel(restoreShelfFocus: true)
             return true
 
-        case 125, 126: // Down / Up arrows
-            let delta = (event.keyCode == 125) ? 1 : -1
-            return handleArrowNavigation(delta: delta, panel: panel)
+        case 123, 126: // Left / Up arrows (mirrors ShelfWindow / ShelfViewController)
+            return handleArrowNavigation(delta: -1, panel: panel)
+
+        case 124, 125: // Right / Down arrows (mirrors ShelfWindow / ShelfViewController)
+            return handleArrowNavigation(delta: 1, panel: panel)
 
         default:
             return false

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate crisp dark-mode macOS DMG background visuals for Droptop.
+"""Generate crisp dark-mode macOS DMG background visuals for Laplace's Box.
 
 Produces synchronized @1x (640x400) and @2x (1280x800) PNG background images
 with a drag-to-Applications arrow and concise instruction aligned precisely to
@@ -192,7 +192,7 @@ def _draw_centered_text(
     )
 
 
-def render_background_2x(app_name: str = "Droptop") -> Image.Image:
+def render_background_2x(app_name: str = "Laplace's Box") -> Image.Image:
     """Render the full-resolution @2x (1280x800) dark-mode DMG background."""
     scale = 2
     width = CANVAS_WIDTH * scale
@@ -288,7 +288,7 @@ def build_retina_tiff(path_1x: Path, path_2x: Path, tiff_path: Path) -> bool:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Generate @1x (640x400) and @2x (1280x800) DMG background images for Droptop."
+        description="Generate @1x (640x400) and @2x (1280x800) DMG background images for Laplace's Box."
     )
     parser.add_argument(
         "--output-dir",
@@ -298,8 +298,8 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--app-name",
-        default="Droptop",
-        help="Application display name used in the header and drag instruction (default: Droptop).",
+        default="Laplace's Box",
+        help="Application display name used in the header and drag instruction (default: Laplace's Box).",
     )
     parser.add_argument(
         "--tiff",

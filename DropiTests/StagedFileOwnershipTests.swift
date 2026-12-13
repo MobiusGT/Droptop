@@ -192,12 +192,12 @@ final class StagedFileOwnershipTests: XCTestCase {
     }
 
     func testOutsideApplicationDragMaskDropsLinkAndMoveForTemporaryCopies() {
-        let tempMask = ShelfDragSourceNSView.outsideApplicationOperationMask(containsTemporaryCopy: true)
+        let tempMask = ShelfInteractiveDragSourceNSView.outsideApplicationOperationMask(containsTemporaryCopy: true)
         XCTAssertEqual(tempMask, [.copy, .generic])
         XCTAssertFalse(tempMask.contains(.link))
         XCTAssertFalse(tempMask.contains(.move))
 
-        let normalMask = ShelfDragSourceNSView.outsideApplicationOperationMask(containsTemporaryCopy: false)
+        let normalMask = ShelfInteractiveDragSourceNSView.outsideApplicationOperationMask(containsTemporaryCopy: false)
         XCTAssertEqual(normalMask, [.copy, .move, .link, .generic])
     }
 }

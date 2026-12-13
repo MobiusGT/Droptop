@@ -694,7 +694,7 @@ struct SettingsView: View {
                 .fill(palette.dividerColor.opacity(0.6))
                 .frame(height: 0.75)
 
-            Text("Droptop Version \(appVersionString)")
+            Text("Laplace's Box Version \(appVersionString)")
                 .font(.system(size: 10, weight: .regular))
                 .foregroundStyle(palette.tertiaryTextColor.opacity(0.75))
                 .frame(maxWidth: .infinity, alignment: .center)

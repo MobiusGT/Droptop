@@ -1,32 +1,32 @@
-# AGENTS.md — Droptop Execution Contract
+# AGENTS.md — Laplace's Box Execution Contract
 
-This document defines permanent engineering constraints, skill routing, verification gates, and operational rules for **Droptop**. Every agent working in this repository must follow these rules.
+This document defines permanent engineering constraints, skill routing, verification gates, and operational rules for **Laplace's Box**. Every agent working in this repository must follow these rules.
 
 ---
 
 ## 1. App Identity & Platform Target
 
-- **Product Name:** **Droptop** (Xcode project/scheme: `Dropi.xcodeproj` / scheme `Dropi`, product `Droptop.app`).
+- **Product Name:** **Laplace's Box** (Xcode project/scheme: `Dropi.xcodeproj` / scheme `Dropi`, product `"Laplace's Box.app"`).
 - **Minimum OS:** **macOS 27.0+** only. Do not add backward-compatibility shims for macOS 15/26 or earlier.
 - **Architecture:** **Apple Silicon (`arm64`) only** (`ARCHS = arm64`). Do not add Intel (`x86_64`) support.
 - **Language & Frameworks:** Swift 6 + SwiftUI, paired with AppKit bridges where macOS requires them:
   - Floating non-activating shelf/settings panels: `NSPanel` (`ShelfWindow`, `SettingsWindow`)
-  - Drag-and-drop: `NSDraggingSource` / `NSDraggingDestination` (`ShelfDragSourceView`, `ShelfDropContainerView`, `PasteboardHandler`)
+  - Drag-and-drop: `NSDraggingSource` / `NSDraggingDestination` (`ShelfInteractiveDragSource`, `ShelfDropContainerView`, `PasteboardHandler`)
   - Global triggers & event observation: `CGEventTap` (`GlobalDragMonitor`, `HotkeyTrigger`, `EdgeTrigger`, `ShakeTrigger`)
-- **State & Persistence:** Keep Droptop shelf items lightweight and in memory (`ShelfStore`, `ShelfItem`). **Do NOT introduce SwiftData** or heavy on-disk databases. Use `UserDefaults` via `AppSettings` for lightweight preferences.
+- **State & Persistence:** Keep Laplace's Box shelf items lightweight and in memory (`ShelfStore`, `ShelfItem`). **Do NOT introduce SwiftData** or heavy on-disk databases. Use `UserDefaults` via `AppSettings` for lightweight preferences.
 
 ---
 
 ## 2. Distribution, Signing & Release Policy
 
 - **Signing:** Ad-hoc signed FOSS (`codesign --force --deep --sign -`). No Apple Developer Team ID or paid notarization required.
-- **Packaging:** Packaged into a DMG via `dmgbuild` with a drag-to-Applications visual background.
+- **Packaging:** Packaged into a DMG via `dmgbuild` (`Laplaces-Box-<version>-arm64.dmg`, volume `"Laplace's Box"`) with a drag-to-Applications visual background.
 - **Release Workflow:** Manual-only (`workflow_dispatch`) GitHub Actions release workflow running on `xcode-27`, reading `CFBundleShortVersionString` from `Info.plist.in` (falling back to the Xcode project plist / `MARKETING_VERSION` if `Info.plist.in` is not present).
 - **Public `README.md` Requirements:**
   - Centered `256x256` app icon
   - Dark-mode deterministic seeded demo screenshots
   - Explicit AI model disclosure
-  - Gatekeeper install note for ad-hoc signed builds (e.g., `xattr -cr /Applications/Droptop.app` or System Settings → Privacy & Security → Open Anyway)
+  - Gatekeeper install note for ad-hoc signed builds (e.g., `xattr -dr com.apple.quarantine "/Applications/Laplace's Box.app"` or System Settings → Privacy & Security → Open Anyway)
 
 ---
 
@@ -41,7 +41,7 @@ Route specialized work to the corresponding skills in this precedence order:
 | Non-glass animations & native springs | `apple-motion-feel` | Use for native spring tuning and gesture-driven motion. |
 | SwiftUI code, scenes & view performance | `swiftui-expert-skill` | Use `swift-swiftui` for macOS AppKit bridges and `performance` for CPU, memory, and energy profiling. |
 | Deep macOS OS integrations | `os-integrations` | Floating panels, global hotkeys, menu bar items, Accessibility, and login items. |
-| Concurrency & SwiftData | `swift-concurrency-pro`, `swiftdata-pro` | Follow Swift 6 isolation strictly; keep Droptop shelf items in memory (do NOT introduce SwiftData). |
+| Concurrency & SwiftData | `swift-concurrency-pro`, `swiftdata-pro` | Follow Swift 6 isolation strictly; keep Laplace's Box shelf items in memory (do NOT introduce SwiftData). |
 | Unit testing & test architecture | `swift-testing-expert` | Use `@Test`, parameterized `@Test(arguments:)`, `#expect`/`#require`, and parallel-safe isolation. Only `import Testing` in test targets—never in app targets. Skip live AppKit UI, WindowServer, and OS-hook code in unit tests. |
 
 ---
@@ -66,11 +66,14 @@ xcodebuild test -project Dropi.xcodeproj -scheme Dropi -destination 'platform=ma
 xcodebuild -project Dropi.xcodeproj -scheme Dropi -configuration Release -arch arm64 build
 
 # 3. Ad-hoc sign & strict verification
-codesign --force --deep --sign - build/Droptop.app
-codesign --verify --deep --strict build/Droptop.app
+codesign --force --deep --sign - "build/Laplace's Box.app"
+codesign --verify --deep --strict "build/Laplace's Box.app"
 
 # 4. DMG packaging
-dmgbuild -s dmg_settings.py "Droptop" build/Droptop.dmg
+dmgbuild -s scripts/dmg/dmgbuild_settings.py \
+  -D app_path="build/Laplace's Box.app" \
+  -D app_name="Laplace's Box" \
+  "Laplace's Box" build/Laplaces-Box-1.0.1-arm64.dmg
 ```
 
 ---

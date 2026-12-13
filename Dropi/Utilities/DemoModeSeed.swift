@@ -3,7 +3,7 @@ import Foundation
 
 // MARK: - Launch Configuration (Pure Nonisolated)
 
-/// Parsed launch configuration for Droptop's deterministic demo / snapshot mode.
+/// Parsed launch configuration for Laplace's Box's deterministic demo / snapshot mode.
 nonisolated struct DemoModeConfiguration: Equatable, Hashable, Sendable {
     static let demoModeArgument = "--demo-mode"
     static let demoDarkArgument = "--demo-dark"
@@ -99,7 +99,7 @@ nonisolated enum DemoModeSeedCatalog {
     ])
 
     static let sampleReleaseNotesMarkdown = """
-    # Droptop Release Notes
+    # Laplace's Box Release Notes
 
     - Floating drag-and-drop shelves for macOS
     - Multi-item drag-out with Option-drag copy
@@ -125,8 +125,8 @@ nonisolated enum DemoModeSeedCatalog {
             ),
             DemoSeedEntry(
                 id: UUID(uuidString: "00000000-0000-4000-8000-000000000004")!,
-                displayName: "Droptop Docs",
-                kind: .webURL(urlString: "https://example.com/droptop/docs", title: "Droptop Docs")
+                displayName: "Laplace's Box Docs",
+                kind: .webURL(urlString: "https://example.com/laplaces-box/docs", title: "Laplace's Box Docs")
             )
         ]
     }

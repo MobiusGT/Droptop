@@ -257,8 +257,8 @@ nonisolated struct ShelfArchivePlannerTests {
             CopyPathCase(
                 label: "Web URL returns absolute URL string",
                 fileURL: nil,
-                webURL: URL(string: "https://example.com/droptop/docs"),
-                expected: "https://example.com/droptop/docs"
+                webURL: URL(string: "https://example.com/laplaces-box/docs"),
+                expected: "https://example.com/laplaces-box/docs"
             ),
             CopyPathCase(
                 label: "Neither file nor URL yields nil",
@@ -511,49 +511,49 @@ nonisolated struct DemoModeSeedTests {
         arguments: [
             ConfigParseCase(
                 label: "Default launch disables demo mode",
-                arguments: ["Droptop"],
+                arguments: ["Laplace's Box"],
                 environment: [:],
                 expectedEnabled: false,
                 expectedForceDark: false
             ),
             ConfigParseCase(
                 label: "--demo-mode enables demo mode without forcing dark",
-                arguments: ["Droptop", "--demo-mode"],
+                arguments: ["Laplace's Box", "--demo-mode"],
                 environment: [:],
                 expectedEnabled: true,
                 expectedForceDark: false
             ),
             ConfigParseCase(
                 label: "--demo-mode --demo-dark enables dark demo mode",
-                arguments: ["Droptop", "--demo-mode", "--demo-dark"],
+                arguments: ["Laplace's Box", "--demo-mode", "--demo-dark"],
                 environment: [:],
                 expectedEnabled: true,
                 expectedForceDark: true
             ),
             ConfigParseCase(
                 label: "--demo-dark alone implies demo mode and dark presentation",
-                arguments: ["Droptop", "--demo-dark"],
+                arguments: ["Laplace's Box", "--demo-dark"],
                 environment: [:],
                 expectedEnabled: true,
                 expectedForceDark: true
             ),
             ConfigParseCase(
                 label: "DROPTOP_DEMO_MODE=1 enables demo mode",
-                arguments: ["Droptop"],
+                arguments: ["Laplace's Box"],
                 environment: ["DROPTOP_DEMO_MODE": "1"],
                 expectedEnabled: true,
                 expectedForceDark: false
             ),
             ConfigParseCase(
                 label: "DROPTOP_DEMO_MODE=true and DROPTOP_DEMO_DARK=1 enables dark demo mode",
-                arguments: ["Droptop"],
+                arguments: ["Laplace's Box"],
                 environment: ["DROPTOP_DEMO_MODE": "true", "DROPTOP_DEMO_DARK": "1"],
                 expectedEnabled: true,
                 expectedForceDark: true
             ),
             ConfigParseCase(
                 label: "DROPTOP_DEMO_MODE=0 keeps demo mode off",
-                arguments: ["Droptop"],
+                arguments: ["Laplace's Box"],
                 environment: ["DROPTOP_DEMO_MODE": "0", "DROPTOP_DEMO_DARK": "false"],
                 expectedEnabled: false,
                 expectedForceDark: false
@@ -580,7 +580,7 @@ nonisolated struct DemoModeSeedTests {
             "Project-Brief.pdf",
             "App-Mockup.png",
             "Release-Notes.md",
-            "Droptop Docs"
+            "Laplace's Box Docs"
         ])
 
         let forbiddenFragments = ["/Users/", "/home/", "~/", "@gmail.com", "Desktop/", "Documents/"]
@@ -611,7 +611,8 @@ nonisolated struct DemoModeSeedTests {
                 let parsedURL = try #require(URL(string: urlString))
                 #expect(parsedURL.scheme == "https")
                 #expect(parsedURL.host == "example.com")
-                #expect(!title.isEmpty)
+                #expect(urlString == "https://example.com/laplaces-box/docs")
+                #expect(title == "Laplace's Box Docs")
                 for forbidden in forbiddenFragments {
                     #expect(!urlString.contains(forbidden))
                 }

@@ -67,6 +67,16 @@ final class ShelfInteractiveDragSourceNSView: NSView, NSDraggingSource {
     private var isPointerInside: Bool = false
     private let dragThreshold: CGFloat = 4.0
 
+    /// Returns the default outside-application `NSDragOperation` mask for staged temporary copies
+    /// vs regular shelf items (without Option held), delegating to `ShelfDragOperationResolver`.
+    static func outsideApplicationOperationMask(containsTemporaryCopy: Bool) -> NSDragOperation {
+        ShelfDragOperationResolver.sourceOperationMask(
+            for: .outsideApplication,
+            optionKeyPressed: false,
+            containsTemporaryCopy: containsTemporaryCopy
+        )
+    }
+
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
         true
     }

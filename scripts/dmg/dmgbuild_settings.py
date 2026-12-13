@@ -1,11 +1,11 @@
-"""dmgbuild settings for packaging Droptop.app into a drag-to-Applications DMG.
+"""dmgbuild settings for packaging Laplace's Box.app into a drag-to-Applications DMG.
 
 Invoke with dmgbuild and optional -D overrides, for example:
     dmgbuild -s scripts/dmg/dmgbuild_settings.py \
-        -D app_path=build/Droptop.app \
-        -D app_name=Droptop \
+        -D app_path="build/Laplace's Box.app" \
+        -D app_name="Laplace's Box" \
         -D background_path=build/dmg/background.tiff \
-        "Droptop" build/Droptop.dmg
+        "Laplace's Box" build/Laplaces-Box-1.0.1-arm64.dmg
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ import os
 # `defines` is injected by dmgbuild when executing this settings module.
 _defines = globals().get("defines", {})
 
-app_name = str(_defines.get("app_name", "Droptop")).strip() or "Droptop"
+app_name = str(_defines.get("app_name", "Laplace's Box")).strip() or "Laplace's Box"
 app_bundle_name = app_name if app_name.endswith(".app") else f"{app_name}.app"
 app_path = str(_defines.get("app_path", os.path.join("build", app_bundle_name)))
 
@@ -34,7 +34,7 @@ else:
 format = "UDZO"
 size = None
 
-# DMG contents: bundle Droptop.app alongside an /Applications symlink.
+# DMG contents: bundle Laplace's Box.app alongside an /Applications symlink.
 files = [(app_path, app_bundle_name)]
 symlinks = {"Applications": "/Applications"}
 

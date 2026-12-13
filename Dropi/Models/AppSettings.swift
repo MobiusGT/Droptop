@@ -163,7 +163,7 @@ final class AppSettings: ObservableObject {
         let initialLoginStatus = SMAppService.mainApp.status
         launchAtLogin = (initialLoginStatus == .enabled || initialLoginStatus == .requiresApproval)
         if initialLoginStatus == .requiresApproval {
-            launchAtLoginStatusMessage = "Approve Droptop in System Settings → General → Login Items."
+            launchAtLoginStatusMessage = "Approve Laplace's Box in System Settings → General → Login Items."
         }
         showMenuBarIcon = defaults.object(forKey: Keys.showMenuBarIcon) as? Bool ?? true
         hotkeyShortcut = HotkeyShortcut.load(from: defaults)
@@ -186,7 +186,7 @@ final class AppSettings: ObservableObject {
         case .enabled:
             launchAtLoginStatusMessage = nil
         case .requiresApproval:
-            launchAtLoginStatusMessage = "Approve Droptop in System Settings → General → Login Items."
+            launchAtLoginStatusMessage = "Approve Laplace's Box in System Settings → General → Login Items."
         case .notRegistered, .notFound:
             launchAtLoginStatusMessage = nil
         @unknown default:
@@ -223,7 +223,7 @@ final class AppSettings: ObservableObject {
                 launchAtLoginStatusMessage = nil
             case .requiresApproval:
                 setLaunchAtLoginSilently(true)
-                launchAtLoginStatusMessage = "Approve Droptop in System Settings → General → Login Items."
+                launchAtLoginStatusMessage = "Approve Laplace's Box in System Settings → General → Login Items."
             case .notRegistered, .notFound:
                 setLaunchAtLoginSilently(false)
                 launchAtLoginStatusMessage = desired

@@ -1,5 +1,5 @@
-<p align="center"><img src="docs/screenshots/app-icon-256.png" width="256" height="256" alt="Droptop icon"></p>
-<h1 align="center">Droptop</h1>
+<p align="center"><img src="docs/screenshots/app-icon-256.png" width="256" height="256" alt="Laplace's Box icon"></p>
+<h1 align="center">Laplace's Box</h1>
 
 <p align="center">
   Native floating drag-and-drop edge shelves for macOS.<br>
@@ -20,12 +20,12 @@
 ## Screenshots
 
 <p align="center">
-  <img src="docs/screenshots/shelf-dark.png" width="328" alt="Droptop floating dark-mode shelf"><br>
+  <img src="docs/screenshots/shelf-dark.png" width="328" alt="Laplace's Box floating dark-mode shelf"><br>
   <sub>Floating Liquid Glass shelf in dark mode</sub>
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/settings-dark.png" width="382" alt="Droptop dark-mode settings"><br>
+  <img src="docs/screenshots/settings-dark.png" width="382" alt="Laplace's Box dark-mode settings"><br>
   <sub>Settings window with triggers, appearance, and hotkey options</sub>
 </p>
 
@@ -33,23 +33,23 @@
 
 ## Installation
 
-1. Open `Droptop.dmg` and drag **Droptop.app** into **Applications**.
-2. Because Droptop is distributed as ad-hoc signed FOSS, clear the Gatekeeper quarantine attribute before first launch:
+1. Open `Laplaces-Box-<version>-arm64.dmg` and drag **Laplace's Box.app** into **Applications**.
+2. Because Laplace's Box is distributed as ad-hoc signed FOSS, clear the Gatekeeper quarantine attribute before first launch:
 
 ```bash
-xattr -dr com.apple.quarantine /Applications/Droptop.app
+xattr -dr com.apple.quarantine "/Applications/Laplace's Box.app"
 ```
 
 3. Grant Accessibility permission in **System Settings → Privacy & Security → Accessibility** so global drag detection and hotkeys work across apps.
 
 ## Manual GitHub Release
 
-`.dmg` releases are built on demand via **Actions → Release → Run workflow**.
+`.dmg` releases (`Laplaces-Box-<version>-arm64.dmg` + `.sha256`) are built on demand via **Actions → Release Laplace's Box DMG → Run workflow**.
 Provide an optional `version` input, or leave it blank to use `CFBundleShortVersionString` / `MARKETING_VERSION`.
 
 ## AI Usage Disclosure
 
-Droptop was developed with AI assistance using **Google Antigravity** (**Gemini 4 Neon**, High / XHigh / Medium tiers), as recorded in the project's local work log.
+Laplace's Box was developed with AI assistance using **Google Antigravity** (**Gemini 4 Neon**, High / XHigh / Medium tiers), as recorded in the project's local work log.
 
 ## License & Attribution
 

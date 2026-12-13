@@ -149,11 +149,11 @@ nonisolated final class ThumbnailContinuationGate: @unchecked Sendable {
 enum ThumbnailGenerator {
     private nonisolated static let size = Constants.Thumbnail.size
 
-    nonisolated static func generate(for kind: ShelfItemKind) async -> NSImage? {
+    nonisolated static func generate(for kind: ShelfItemKind, backingScaleFactor: CGFloat? = nil) async -> NSImage? {
         guard !Task.isCancelled else { return nil }
         switch kind {
         case .file(let url, _):
-            return await generateForFile(url: url)
+            return await generateForFile(url: url, backingScaleFactor: backingScaleFactor)
         case .folder(let url, _):
             guard !Task.isCancelled else { return nil }
             return await MainActor.run {
@@ -169,9 +169,20 @@ enum ThumbnailGenerator {
         }
     }
 
-    nonisolated static func generateForFile(url: URL) async -> NSImage? {
+    nonisolated static func generateForFile(url: URL, backingScaleFactor: CGFloat? = nil) async -> NSImage? {
         guard !Task.isCancelled else { return nil }
-        let scale = await MainActor.run { NSScreen.main?.backingScaleFactor ?? 2.0 }
+        let scale: CGFloat
+        if let backingScaleFactor, backingScaleFactor > 0 {
+            scale = backingScaleFactor
+        } else {
+            scale = await MainActor.run {
+                let liveScreen = DisplayGeometry.screen(containing: NSEvent.mouseLocation)
+                    ?? NSScreen.screens.first
+                return liveScreen?.backingScaleFactor
+                    ?? NSScreen.screens.map(\.backingScaleFactor).max()
+                    ?? 2.0
+            }
+        }
         guard !Task.isCancelled else { return nil }
 
         let request = QLThumbnailGenerator.Request(

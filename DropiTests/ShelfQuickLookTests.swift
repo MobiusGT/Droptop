@@ -470,4 +470,80 @@ final class ShelfQuickLookTests: XCTestCase {
             .zero
         )
     }
+
+    func testQuickLookControllerMirrorsLeftRightAndUpDownArrowNavigation() throws {
+        let firstURL = tempBaseDir.appendingPathComponent("First.txt")
+        let secondURL = tempBaseDir.appendingPathComponent("Second.txt")
+        try Data("First".utf8).write(to: firstURL)
+        try Data("Second".utf8).write(to: secondURL)
+
+        let firstItem = ShelfItem.fromFileURL(firstURL, isTemporaryCopy: false)
+        let secondItem = ShelfItem.fromFileURL(secondURL, isTemporaryCopy: false)
+
+        let store = ShelfStore(shelfNumber: 1, stagingRoot: stagingRoot)
+        let shelfWindow = ShelfWindow(
+            shelfID: store.id,
+            stagingDirectory: store.stagingDirectory,
+            stagingRoot: stagingRoot,
+            contentRect: NSRect(x: 100, y: 100, width: 280, height: 200)
+        )
+        defer {
+            ShelfQuickLookController.shared.closeAndCleanup(synchronous: true)
+            shelfWindow.prepareForHide()
+            shelfWindow.orderOut(nil)
+        }
+
+        shelfWindow.prepareForShow()
+        shelfWindow.orderFrontRegardless()
+
+        var recordedDeltas: [Int] = []
+        ShelfQuickLookController.shared.showPreview(
+            items: [firstItem],
+            forShelfID: store.id,
+            stagingRoot: stagingRoot,
+            sourceWindow: shelfWindow,
+            onNavigateSelection: { _, delta in
+                recordedDeltas.append(delta)
+                return [delta > 0 ? secondItem : firstItem]
+            }
+        )
+
+        let qlPanel = try XCTUnwrap(QLPreviewPanel.shared())
+
+        func makeKeyDown(keyCode: UInt16, modifiers: NSEvent.ModifierFlags = []) throws -> NSEvent {
+            try XCTUnwrap(
+                NSEvent.keyEvent(
+                    with: .keyDown,
+                    location: .zero,
+                    modifierFlags: modifiers,
+                    timestamp: 0,
+                    windowNumber: qlPanel.windowNumber,
+                    context: nil,
+                    characters: "",
+                    charactersIgnoringModifiers: "",
+                    isARepeat: false,
+                    keyCode: keyCode
+                )
+            )
+        }
+
+        // Right (124) -> +1, Left (123) -> -1, Down (125) -> +1, Up (126) -> -1
+        XCTAssertTrue(ShelfQuickLookController.shared.previewPanel(qlPanel, handle: try makeKeyDown(keyCode: 124)))
+        XCTAssertEqual(ShelfQuickLookController.shared.activeSession?.items.map(\.itemID), [secondItem.id])
+
+        XCTAssertTrue(ShelfQuickLookController.shared.previewPanel(qlPanel, handle: try makeKeyDown(keyCode: 123)))
+        XCTAssertEqual(ShelfQuickLookController.shared.activeSession?.items.map(\.itemID), [firstItem.id])
+
+        XCTAssertTrue(ShelfQuickLookController.shared.previewPanel(qlPanel, handle: try makeKeyDown(keyCode: 125)))
+        XCTAssertEqual(ShelfQuickLookController.shared.activeSession?.items.map(\.itemID), [secondItem.id])
+
+        XCTAssertTrue(ShelfQuickLookController.shared.previewPanel(qlPanel, handle: try makeKeyDown(keyCode: 126)))
+        XCTAssertEqual(ShelfQuickLookController.shared.activeSession?.items.map(\.itemID), [firstItem.id])
+
+        // Modified Left/Right arrows are ignored.
+        XCTAssertFalse(ShelfQuickLookController.shared.previewPanel(qlPanel, handle: try makeKeyDown(keyCode: 123, modifiers: [.command])))
+        XCTAssertFalse(ShelfQuickLookController.shared.previewPanel(qlPanel, handle: try makeKeyDown(keyCode: 124, modifiers: [.command])))
+
+        XCTAssertEqual(recordedDeltas, [1, -1, 1, -1])
+    }
 }

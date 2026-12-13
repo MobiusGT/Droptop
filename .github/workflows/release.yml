@@ -1,4 +1,4 @@
-name: Release Droptop DMG
+name: Release Laplace's Box DMG
 
 on:
   workflow_dispatch:
@@ -13,7 +13,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: release-droptop-dmg
+  group: release-laplaces-box-dmg
   cancel-in-progress: false
 
 jobs:
@@ -115,11 +115,13 @@ jobs:
             -scheme Dropi \
             -destination 'platform=macOS,arch=arm64'
 
-      - name: Build Release arm64 Droptop.app
+      - name: Build Release arm64 Laplace's Box.app
         run: |
           set -euo pipefail
           DERIVED_DATA_DIR="${RUNNER_TEMP}/DerivedData"
-          rm -rf "$DERIVED_DATA_DIR" build/Droptop.app
+          APP_NAME="Laplace's Box"
+          APP_BUNDLE="${APP_NAME}.app"
+          rm -rf "$DERIVED_DATA_DIR" "build/${APP_BUNDLE}"
           mkdir -p build
 
           xcodebuild build \
@@ -132,18 +134,20 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             MARKETING_VERSION="$APP_VERSION"
 
-          BUILT_APP="${DERIVED_DATA_DIR}/Build/Products/Release/Droptop.app"
+          BUILT_APP="${DERIVED_DATA_DIR}/Build/Products/Release/${APP_BUNDLE}"
           if [ ! -d "$BUILT_APP" ]; then
             echo "::error::Expected built app bundle at ${BUILT_APP}, but it was not found."
             exit 1
           fi
 
-          ditto "$BUILT_APP" build/Droptop.app
+          ditto "$BUILT_APP" "build/${APP_BUNDLE}"
 
-      - name: Stamp version and ad-hoc sign Droptop.app
+      - name: Stamp version and ad-hoc sign Laplace's Box.app
         run: |
           set -euo pipefail
-          INFO_PLIST="build/Droptop.app/Contents/Info.plist"
+          APP_BUNDLE="Laplace's Box.app"
+          APP_PATH="build/${APP_BUNDLE}"
+          INFO_PLIST="${APP_PATH}/Contents/Info.plist"
           if [ ! -f "$INFO_PLIST" ]; then
             echo "::error::Missing Info.plist at ${INFO_PLIST}."
             exit 1
@@ -157,17 +161,19 @@ jobs:
             echo "::error::CFBundleShortVersionString mismatch: expected '${APP_VERSION}', got '${STAMPED_VERSION}'."
             exit 1
           fi
-          echo "Verified Droptop.app CFBundleShortVersionString=${STAMPED_VERSION}"
+          echo "Verified ${APP_BUNDLE} CFBundleShortVersionString=${STAMPED_VERSION}"
 
-          codesign --force --deep --sign - build/Droptop.app
-          codesign --verify --deep --strict build/Droptop.app
+          codesign --force --deep --sign - "$APP_PATH"
+          codesign --verify --deep --strict "$APP_PATH"
 
       - name: Package DMG with dmgbuild and generate SHA-256 checksum
         run: |
           set -euo pipefail
           VENV_DIR="${RUNNER_TEMP}/dmg-venv"
           BG_DIR="${RUNNER_TEMP}/dmg-bg"
-          DMG_NAME="Droptop-${APP_VERSION}-arm64.dmg"
+          APP_NAME="Laplace's Box"
+          APP_BUNDLE="${APP_NAME}.app"
+          DMG_NAME="Laplaces-Box-${APP_VERSION}-arm64.dmg"
           DMG_PATH="build/${DMG_NAME}"
 
           rm -rf "$VENV_DIR" "$BG_DIR" "$DMG_PATH" "${DMG_PATH}.sha256"
@@ -179,7 +185,7 @@ jobs:
 
           "$VENV_DIR/bin/python" scripts/dmg/generate_background.py \
             --output-dir "$BG_DIR" \
-            --app-name "Droptop" \
+            --app-name "$APP_NAME" \
             --tiff
 
           if [ -f "${BG_DIR}/background.tiff" ]; then
@@ -190,10 +196,10 @@ jobs:
 
           "$VENV_DIR/bin/dmgbuild" \
             -s scripts/dmg/dmgbuild_settings.py \
-            -D app_path="build/Droptop.app" \
-            -D app_name="Droptop" \
+            -D app_path="build/${APP_BUNDLE}" \
+            -D app_name="$APP_NAME" \
             -D background_path="$BG_PATH" \
-            "Droptop" \
+            "$APP_NAME" \
             "$DMG_PATH"
 
           (cd build && shasum -a 256 "$DMG_NAME" > "${DMG_NAME}.sha256")
@@ -204,10 +210,10 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          DMG_NAME="Droptop-${APP_VERSION}-arm64.dmg"
+          DMG_NAME="Laplaces-Box-${APP_VERSION}-arm64.dmg"
           gh release create "$TAG_NAME" \
             "build/${DMG_NAME}" \
             "build/${DMG_NAME}.sha256" \
             --target "$GITHUB_SHA" \
-            --title "Droptop $TAG_NAME" \
+            --title "Laplace's Box $TAG_NAME" \
             --generate-notes

@@ -472,39 +472,18 @@ enum ShelfLayoutSolver {
 
 enum ScreenGeometry {
     static func screen(containing point: NSPoint) -> NSScreen? {
-        if let exact = NSScreen.screens.first(where: { NSMouseInRect(point, $0.frame, false) }) {
-            return exact
-        }
-        return NSScreen.screens.min(by: {
-            distanceSquared(from: point, to: $0.frame) < distanceSquared(from: point, to: $1.frame)
-        }) ?? NSScreen.main ?? NSScreen.screens.first
+        DisplayGeometry.screen(containing: point)
     }
 
     static func hasAdjacentScreen(to screen: NSScreen, on edge: ScreenEdge) -> Bool {
-        let frame = screen.frame
-        let tolerance: CGFloat = 4.0
-        for other in NSScreen.screens where other != screen {
-            let verticalOverlap = min(frame.maxY, other.frame.maxY) - max(frame.minY, other.frame.minY)
-            guard verticalOverlap > 10 else { continue }
-            switch edge {
-            case .left:
-                if abs(other.frame.maxX - frame.minX) <= tolerance {
-                    return true
-                }
-            case .right:
-                if abs(other.frame.minX - frame.maxX) <= tolerance {
-                    return true
-                }
-            }
-        }
-        return false
-    }
-
-    private static func distanceSquared(from point: NSPoint, to rect: NSRect) -> CGFloat {
-        let clampedX = min(max(point.x, rect.minX), rect.maxX)
-        let clampedY = min(max(point.y, rect.minY), rect.maxY)
-        let dx = point.x - clampedX
-        let dy = point.y - clampedY
-        return dx * dx + dy * dy
+        let screens = NSScreen.screens
+        guard let index = screens.firstIndex(of: screen) else { return false }
+        let descriptors = DisplayGeometry.descriptors(from: screens)
+        guard descriptors.indices.contains(index) else { return false }
+        return DisplayGeometry.isSharedEdge(
+            of: descriptors[index],
+            edge: edge.displayEdge,
+            in: descriptors
+        )
     }
 }

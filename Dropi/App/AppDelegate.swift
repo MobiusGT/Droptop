@@ -57,11 +57,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = item.button {
             let icon = NSImage(named: "MenuBarIcon")
-                ?? NSImage(systemSymbolName: "tray.and.arrow.down.fill", accessibilityDescription: "Droptop")
+                ?? NSImage(systemSymbolName: "tray.and.arrow.down.fill", accessibilityDescription: "Laplace's Box")
             icon?.size = NSSize(width: 18, height: 18)
             icon?.isTemplate = true
             button.image = icon
-            button.toolTip = "Droptop"
+            button.toolTip = "Laplace's Box"
         }
 
         let menu = NSMenu()
@@ -157,7 +157,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         menu.addItem(.separator())
 
-        let quitItem = NSMenuItem(title: "Quit Droptop", action: #selector(quitApp), keyEquivalent: "q")
+        let quitItem = NSMenuItem(title: "Quit Laplace's Box", action: #selector(quitApp), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
     }
