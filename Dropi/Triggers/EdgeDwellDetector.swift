@@ -1,7 +1,8 @@
 import CoreGraphics
 import Foundation
 
-/// Pure configuration controlling outer and shared/inner display edge trigger bands and dwell behavior.
+/// Pure configuration controlling outer and shared/inner display edge trigger bands,
+/// seam overshoot tolerance, and dwell kinematics.
 nonisolated struct EdgeTriggerConfiguration: Equatable, Sendable {
     var leftEdgeEnabled: Bool
     var rightEdgeEnabled: Bool
@@ -9,11 +10,14 @@ nonisolated struct EdgeTriggerConfiguration: Equatable, Sendable {
     var outerImmediateBandWidth: CGFloat
     var outerEdgeBandWidth: CGFloat
     var sharedEdgeBandWidth: CGFloat
+    /// Maximum distance (in points) past a shared seam onto the neighboring display tolerated
+    /// while remaining locked to the approach display's shared edge.
+    var sharedEdgeOvershootTolerance: CGFloat
     var outerImmediateDwellDuration: TimeInterval
     var outerNormalDwellDuration: TimeInterval
     var sharedEdgeDwellDuration: TimeInterval
-    /// Maximum pointer speed (pts/sec) tolerated while accumulating shared/inner edge dwell.
-    /// Faster drags straight across a shared display seam reset the dwell clock so they do not misfire.
+    /// Maximum sustained pointer speed (pts/sec) tolerated while accumulating shared/inner edge dwell.
+    /// Faster straight-through drags across a shared display seam reset the dwell clock so they do not misfire.
     var sharedEdgeMaxSpeed: CGFloat
     var rearmDistance: CGFloat
 
@@ -21,14 +25,15 @@ nonisolated struct EdgeTriggerConfiguration: Equatable, Sendable {
         leftEdgeEnabled: Bool = true,
         rightEdgeEnabled: Bool = true,
         allowInnerEdges: Bool = true,
-        outerImmediateBandWidth: CGFloat = 4.0,
-        outerEdgeBandWidth: CGFloat = 20.0,
-        sharedEdgeBandWidth: CGFloat = 14.0,
-        outerImmediateDwellDuration: TimeInterval = 0.06,
-        outerNormalDwellDuration: TimeInterval = 0.14,
-        sharedEdgeDwellDuration: TimeInterval = 0.20,
-        sharedEdgeMaxSpeed: CGFloat = 140.0,
-        rearmDistance: CGFloat = 70.0
+        outerImmediateBandWidth: CGFloat = Constants.Trigger.outerEdgeImmediateZone,
+        outerEdgeBandWidth: CGFloat = Constants.Trigger.outerEdgeZone,
+        sharedEdgeBandWidth: CGFloat = Constants.Trigger.sharedEdgeZone,
+        sharedEdgeOvershootTolerance: CGFloat = Constants.Trigger.sharedEdgeOvershootTolerance,
+        outerImmediateDwellDuration: TimeInterval = Constants.Trigger.outerImmediateDwell,
+        outerNormalDwellDuration: TimeInterval = Constants.Trigger.outerNormalDwell,
+        sharedEdgeDwellDuration: TimeInterval = Constants.Trigger.sharedEdgeDwell,
+        sharedEdgeMaxSpeed: CGFloat = Constants.Trigger.sharedEdgeMaxSpeed,
+        rearmDistance: CGFloat = Constants.Trigger.rearmDistance
     ) {
         self.leftEdgeEnabled = leftEdgeEnabled
         self.rightEdgeEnabled = rightEdgeEnabled
@@ -36,11 +41,40 @@ nonisolated struct EdgeTriggerConfiguration: Equatable, Sendable {
         self.outerImmediateBandWidth = outerImmediateBandWidth
         self.outerEdgeBandWidth = outerEdgeBandWidth
         self.sharedEdgeBandWidth = sharedEdgeBandWidth
+        self.sharedEdgeOvershootTolerance = sharedEdgeOvershootTolerance
         self.outerImmediateDwellDuration = outerImmediateDwellDuration
         self.outerNormalDwellDuration = outerNormalDwellDuration
         self.sharedEdgeDwellDuration = sharedEdgeDwellDuration
         self.sharedEdgeMaxSpeed = sharedEdgeMaxSpeed
         self.rearmDistance = rearmDistance
+    }
+
+    /// Sensitivity-scaled trigger configuration for unit tests and live runtime use.
+    init(
+        sensitivity: EdgeCreationSensitivity,
+        leftEdgeEnabled: Bool = true,
+        rightEdgeEnabled: Bool = true,
+        allowInnerEdges: Bool = true
+    ) {
+        self.init(
+            leftEdgeEnabled: leftEdgeEnabled,
+            rightEdgeEnabled: rightEdgeEnabled,
+            allowInnerEdges: allowInnerEdges,
+            outerImmediateBandWidth: sensitivity.outerImmediateZone,
+            outerEdgeBandWidth: sensitivity.outerEdgeZone,
+            sharedEdgeBandWidth: sensitivity.sharedEdgeZone,
+            sharedEdgeOvershootTolerance: sensitivity.sharedEdgeOvershootTolerance,
+            outerImmediateDwellDuration: sensitivity.outerImmediateDwell,
+            outerNormalDwellDuration: sensitivity.outerNormalDwell,
+            sharedEdgeDwellDuration: sensitivity.sharedEdgeDwell,
+            sharedEdgeMaxSpeed: sensitivity.sharedEdgeMaxSpeed,
+            rearmDistance: sensitivity.rearmDistance
+        )
+    }
+
+    /// Shared display trigger band width for a given `EdgeCreationSensitivity`.
+    static func sharedEdgeBandWidth(for sensitivity: EdgeCreationSensitivity) -> CGFloat {
+        sensitivity.sharedEdgeZone
     }
 }
 
@@ -60,38 +94,65 @@ nonisolated enum EdgeDwellAction: Equatable, Sendable {
     case triggered(EdgeHit)
 }
 
-/// Pure, deterministic value-type state machine for per-display edge matching and
+/// Pure, deterministic value-type state machine for per-display edge matching,
+/// approach-side shared-seam locking with overshoot tolerance, and micro-jitter-safe
 /// shared/inner-edge dwell + slow-down detection.
 nonisolated struct EdgeDwellDetector: Equatable, Sendable {
     nonisolated struct PendingDwell: Equatable, Sendable {
         let displayID: Int
         let edge: DisplayEdge
         let isSharedEdge: Bool
-        let requiredDwell: TimeInterval
+        var requiredDwell: TimeInterval
         var dwellStartTime: TimeInterval
         var lastSamplePoint: CGPoint
         var lastSampleTime: TimeInterval
+        var velocityAnchorPoint: CGPoint
+        var velocityAnchorTime: TimeInterval
     }
 
     nonisolated struct TriggeredVisit: Equatable, Sendable {
         let displayID: Int
         let edge: DisplayEdge
+        let isSharedEdge: Bool
     }
 
     private static let dwellEpsilon: TimeInterval = 1e-9
+    /// Tiny per-sample movements (e.g. 1–3 pt trackpad tremor at 120 Hz) do not trigger
+    /// instantaneous speed resets unless net movement exceeds `microJitterAnchorRadius`.
+    private static let microJitterStepThreshold: CGFloat = 3.0
+    private static let microJitterAnchorRadius: CGFloat = 6.0
 
     private(set) var pendingDwell: PendingDwell?
     private(set) var triggeredVisit: TriggeredVisit?
+    /// Tracks the display whose interior (or valid approach edge) the cursor most recently
+    /// occupied so crossing a shared seam never flips onto the destination display's entry edge.
+    private(set) var lastInteriorDisplayID: Int?
 
     init() {}
 
     mutating func reset() {
         pendingDwell = nil
         triggeredVisit = nil
+        lastInteriorDisplayID = nil
     }
 
     mutating func cancelPendingDwell() {
         pendingDwell = nil
+    }
+
+    /// Signed distance from `edge` of `display` inward into `display`.
+    /// Positive inside `display`, `0` directly on the border, negative when overshooting past `edge`.
+    static func signedDistanceIntoDisplay(
+        from edge: DisplayEdge,
+        of display: DisplayDescriptor,
+        point: CGPoint
+    ) -> CGFloat {
+        switch edge {
+        case .left:
+            return point.x - display.frame.minX
+        case .right:
+            return display.frame.maxX - point.x
+        }
     }
 
     /// Evaluates whether `point` lies inside an enabled edge trigger band on its containing display.
@@ -158,64 +219,111 @@ nonisolated struct EdgeDwellDetector: Equatable, Sendable {
             return .none
         }
 
+        // 1. Maintain visit lock after triggering so hovering or drifting across a shared seam
+        //    can NEVER double-trigger or spawn a second shelf on the neighboring display.
         if let triggered = triggeredVisit {
-            if triggered.displayID == display.id {
-                let awayDistance = triggered.edge == .left
-                    ? max(0, point.x - display.frame.minX)
-                    : max(0, display.frame.maxX - point.x)
-                if awayDistance > config.rearmDistance {
-                    triggeredVisit = nil
+            if let triggeredDisplay = displays.first(where: { $0.id == triggered.displayID }) {
+                let signedDist = Self.signedDistanceIntoDisplay(
+                    from: triggered.edge,
+                    of: triggeredDisplay,
+                    point: point
+                )
+                if triggered.isSharedEdge {
+                    let sharedRearmDistance = max(
+                        config.rearmDistance,
+                        config.sharedEdgeBandWidth + config.sharedEdgeOvershootTolerance
+                    )
+                    let withinVerticalSpan = point.y >= triggeredDisplay.frame.minY - config.rearmDistance
+                        && point.y <= triggeredDisplay.frame.maxY + config.rearmDistance
+                    if abs(signedDist) > sharedRearmDistance || !withinVerticalSpan {
+                        triggeredVisit = nil
+                    } else {
+                        pendingDwell = nil
+                        return .none
+                    }
+                } else if triggered.displayID == display.id {
+                    if signedDist > config.rearmDistance {
+                        triggeredVisit = nil
+                    } else {
+                        pendingDwell = nil
+                        return .none
+                    }
                 } else {
-                    pendingDwell = nil
-                    return .none
+                    triggeredVisit = nil
                 }
             } else {
-                // Moving onto a different display clears the previous display's edge visit lock.
                 triggeredVisit = nil
             }
         }
 
+        // 2. Approach-side seam lock: once a drag enters a shared edge band on Display A,
+        //    tolerate slight seam jitter or minor overshoot onto Display B without resetting
+        //    the dwell timer or flipping to Display B's opposite edge.
+        if var existing = pendingDwell, existing.isSharedEdge {
+            if let lockedHit = Self.lockedSharedEdgeHit(
+                for: existing,
+                at: point,
+                in: displays,
+                config: config
+            ) {
+                return advancePendingDwell(
+                    &existing,
+                    hit: lockedHit,
+                    point: point,
+                    timestamp: timestamp,
+                    config: config
+                )
+            } else {
+                pendingDwell = nil
+            }
+        }
+
+        // 3. Evaluate the containing display's edge bands.
         guard let hit = Self.evaluateEdgeHit(at: point, in: displays, config: config) else {
+            pendingDwell = nil
+            lastInteriorDisplayID = display.id
+            return .none
+        }
+
+        // Approach-side entry guard: if the cursor crossed from an adjacent display directly
+        // into this display's shared entry edge, ignore this entry edge until the cursor moves
+        // past the shared band into this display's interior.
+        if hit.isSharedEdge,
+           let approachDisplayID = lastInteriorDisplayID,
+           approachDisplayID != display.id,
+           let adjacent = DisplayGeometry.adjacentDisplay(
+               to: display,
+               edge: hit.edge,
+               atY: point.y,
+               in: displays
+           ),
+           adjacent.id == approachDisplayID {
             pendingDwell = nil
             return .none
         }
 
+        lastInteriorDisplayID = display.id
+
         if var existing = pendingDwell,
            existing.displayID == hit.displayID,
-           existing.edge == hit.edge {
-            let dt = timestamp - existing.lastSampleTime
-            let dx = point.x - existing.lastSamplePoint.x
-            let dy = point.y - existing.lastSamplePoint.y
-            let distanceMoved = (dx * dx + dy * dy).squareRoot()
-
-            existing.lastSamplePoint = point
-            existing.lastSampleTime = timestamp
-
-            if hit.isSharedEdge, dt > 0 {
-                let speed = distanceMoved / CGFloat(dt)
-                if speed > config.sharedEdgeMaxSpeed {
-                    // Pointer is still moving quickly across/along the shared seam; restart dwell
-                    // until the user actually slows down or pauses at the edge.
-                    existing.dwellStartTime = timestamp
-                    pendingDwell = existing
-                    return .pending(hit, remainingDwell: hit.requiredDwell)
-                }
-            }
-
-            let elapsed = timestamp - existing.dwellStartTime
-            if elapsed + Self.dwellEpsilon >= hit.requiredDwell {
-                pendingDwell = nil
-                triggeredVisit = TriggeredVisit(displayID: hit.displayID, edge: hit.edge)
-                return .triggered(hit)
-            }
-
-            pendingDwell = existing
-            return .pending(hit, remainingDwell: max(0, hit.requiredDwell - elapsed))
+           existing.edge == hit.edge,
+           existing.isSharedEdge == hit.isSharedEdge {
+            return advancePendingDwell(
+                &existing,
+                hit: hit,
+                point: point,
+                timestamp: timestamp,
+                config: config
+            )
         }
 
         if hit.requiredDwell <= 0 {
             pendingDwell = nil
-            triggeredVisit = TriggeredVisit(displayID: hit.displayID, edge: hit.edge)
+            triggeredVisit = TriggeredVisit(
+                displayID: hit.displayID,
+                edge: hit.edge,
+                isSharedEdge: hit.isSharedEdge
+            )
             return .triggered(hit)
         }
 
@@ -226,9 +334,115 @@ nonisolated struct EdgeDwellDetector: Equatable, Sendable {
             requiredDwell: hit.requiredDwell,
             dwellStartTime: timestamp,
             lastSamplePoint: point,
-            lastSampleTime: timestamp
+            lastSampleTime: timestamp,
+            velocityAnchorPoint: point,
+            velocityAnchorTime: timestamp
         )
         return .pending(hit, remainingDwell: hit.requiredDwell)
+    }
+
+    private mutating func advancePendingDwell(
+        _ existing: inout PendingDwell,
+        hit: EdgeHit,
+        point: CGPoint,
+        timestamp: TimeInterval,
+        config: EdgeTriggerConfiguration
+    ) -> EdgeDwellAction {
+        let dt = timestamp - existing.lastSampleTime
+        let dx = point.x - existing.lastSamplePoint.x
+        let dy = point.y - existing.lastSamplePoint.y
+        let stepDistance = (dx * dx + dy * dy).squareRoot()
+
+        existing.requiredDwell = hit.requiredDwell
+        existing.lastSamplePoint = point
+        existing.lastSampleTime = timestamp
+
+        if hit.isSharedEdge, dt > 0 {
+            let adx = point.x - existing.velocityAnchorPoint.x
+            let ady = point.y - existing.velocityAnchorPoint.y
+            let anchorDistance = (adx * adx + ady * ady).squareRoot()
+
+            var exceededMaxSpeed = false
+            if stepDistance > Self.microJitterStepThreshold {
+                let stepSpeed = stepDistance / CGFloat(dt)
+                if stepSpeed > config.sharedEdgeMaxSpeed {
+                    exceededMaxSpeed = true
+                }
+                existing.velocityAnchorPoint = point
+                existing.velocityAnchorTime = timestamp
+            } else if anchorDistance > Self.microJitterAnchorRadius {
+                let windowDt = timestamp - existing.velocityAnchorTime
+                if windowDt > 0 {
+                    let windowSpeed = anchorDistance / CGFloat(windowDt)
+                    if windowSpeed > config.sharedEdgeMaxSpeed {
+                        exceededMaxSpeed = true
+                    }
+                }
+                existing.velocityAnchorPoint = point
+                existing.velocityAnchorTime = timestamp
+            }
+
+            if exceededMaxSpeed {
+                existing.dwellStartTime = timestamp
+                pendingDwell = existing
+                return .pending(hit, remainingDwell: hit.requiredDwell)
+            }
+        }
+
+        let elapsed = timestamp - existing.dwellStartTime
+        if elapsed + Self.dwellEpsilon >= hit.requiredDwell {
+            pendingDwell = nil
+            triggeredVisit = TriggeredVisit(
+                displayID: hit.displayID,
+                edge: hit.edge,
+                isSharedEdge: hit.isSharedEdge
+            )
+            return .triggered(hit)
+        }
+
+        pendingDwell = existing
+        return .pending(hit, remainingDwell: max(0, hit.requiredDwell - elapsed))
+    }
+
+    private static func lockedSharedEdgeHit(
+        for pending: PendingDwell,
+        at point: CGPoint,
+        in displays: [DisplayDescriptor],
+        config: EdgeTriggerConfiguration
+    ) -> EdgeHit? {
+        guard config.allowInnerEdges else { return nil }
+        switch pending.edge {
+        case .left:
+            guard config.leftEdgeEnabled else { return nil }
+        case .right:
+            guard config.rightEdgeEnabled else { return nil }
+        }
+
+        guard let lockedDisplay = displays.first(where: { $0.id == pending.displayID }),
+              point.y >= lockedDisplay.frame.minY,
+              point.y <= lockedDisplay.frame.maxY,
+              DisplayGeometry.isSharedEdge(
+                  of: lockedDisplay,
+                  edge: pending.edge,
+                  atY: point.y,
+                  in: displays
+              ) else {
+            return nil
+        }
+
+        let signedDist = signedDistanceIntoDisplay(from: pending.edge, of: lockedDisplay, point: point)
+        guard signedDist <= config.sharedEdgeBandWidth,
+              signedDist >= -config.sharedEdgeOvershootTolerance else {
+            return nil
+        }
+
+        return EdgeHit(
+            displayID: pending.displayID,
+            edge: pending.edge,
+            isSharedEdge: true,
+            distanceFromEdge: max(0, signedDist),
+            requiredDwell: config.sharedEdgeDwellDuration
+        )
     }
 
     private static func matchEdge(
@@ -278,31 +492,13 @@ nonisolated struct EdgeDwellDetector: Equatable, Sendable {
 // MARK: - AppSettings Bridge (@MainActor)
 
 extension EdgeTriggerConfiguration {
-    /// Inside-edge shared display trigger band mapped cleanly to ~10–16 pt across sensitivities.
-    @MainActor
-    static func sharedEdgeBandWidth(for sensitivity: EdgeCreationSensitivity) -> CGFloat {
-        switch sensitivity {
-        case .low: return 12.0
-        case .medium: return 14.0
-        case .high: return 16.0
-        }
-    }
-
     @MainActor
     init(settings: AppSettings) {
-        let sensitivity = settings.edgeCreationSensitivity
         self.init(
+            sensitivity: settings.edgeCreationSensitivity,
             leftEdgeEnabled: settings.isEdgeAllowed(.left),
             rightEdgeEnabled: settings.isEdgeAllowed(.right),
-            allowInnerEdges: settings.allowInnerDisplayEdges,
-            outerImmediateBandWidth: Constants.Trigger.outerEdgeImmediateZone,
-            outerEdgeBandWidth: sensitivity.outerEdgeZone,
-            sharedEdgeBandWidth: Self.sharedEdgeBandWidth(for: sensitivity),
-            outerImmediateDwellDuration: Constants.Trigger.outerImmediateDwell,
-            outerNormalDwellDuration: Constants.Trigger.outerNormalDwell,
-            sharedEdgeDwellDuration: 0.20,
-            sharedEdgeMaxSpeed: 140.0,
-            rearmDistance: sensitivity.rearmDistance
+            allowInnerEdges: settings.allowInnerDisplayEdges
         )
     }
 }

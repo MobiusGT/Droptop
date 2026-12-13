@@ -25,6 +25,12 @@ final class TriggerEngine {
         }
     }
 
+    var onExternalDragMoved: ((NSPoint) -> Void)? {
+        didSet {
+            edge.onDragMoved = onExternalDragMoved
+        }
+    }
+
     var onExternalDragEnded: ((Bool) -> Void)? {
         didSet {
             edge.onDragEnded = onExternalDragEnded

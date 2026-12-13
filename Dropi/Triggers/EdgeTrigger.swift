@@ -15,6 +15,7 @@ final class EdgeTrigger: ShelfTrigger {
 
     var isEnabled: Bool = true
     var onTrigger: ((TriggerEvent) -> Void)?
+    var onDragMoved: ((NSPoint) -> Void)?
     var onDragEnded: ((Bool) -> Void)?
 
     private var observerID: UUID?
@@ -26,12 +27,13 @@ final class EdgeTrigger: ShelfTrigger {
     private var pendingTimerDisplayID: Int?
     private var pendingTimerEdge: DisplayEdge?
     private var scheduledDwellFireTime: TimeInterval = 0
+    private var isDragActive = false
 
-    // Pooled indicator windows reused across drags (released on stop()).
-    private var leftIndicator: EdgeIndicatorWindow?
-    private var rightIndicator: EdgeIndicatorWindow?
-    private var indicatorScreen: NSScreen?
-    private var indicatorsVisible = false
+    // Single pooled indicator window reused across all edges and displays so at most ONE
+    // edge glow on ONE side of ONE display can ever be visible at a time.
+    private var activeIndicator: EdgeIndicatorWindow?
+    private var activeIndicatorDisplayID: Int?
+    private var activeIndicatorEdge: DisplayEdge?
 
     // Per-drag display geometry cache (evaluated independently per NSScreen, invalidated
     // on drag end, display-parameter changes, and wake).
@@ -62,28 +64,28 @@ final class EdgeTrigger: ShelfTrigger {
             self.observerID = nil
         }
         removeSystemObservers()
+        isDragActive = false
         cancelDwellTimer()
-        hideIndicators()
-        leftIndicator?.orderOut(nil)
-        leftIndicator?.close()
-        leftIndicator = nil
-        rightIndicator?.orderOut(nil)
-        rightIndicator?.close()
-        rightIndicator = nil
+        hideIndicators(immediate: true)
+        activeIndicator?.orderOut(nil)
+        activeIndicator?.close()
+        activeIndicator = nil
         invalidateScreenCache()
         dwellDetector.reset()
     }
 
     func cancelActiveEdgeSession() {
+        isDragActive = false
         cancelDwellTimer()
-        hideIndicators()
+        hideIndicators(immediate: true)
         dwellDetector.reset()
     }
 
     /// Recalculates per-display edge geometry cleanly and clears any stale pending dwell state.
     func refreshDisplayGeometry() {
+        isDragActive = false
         cancelDwellTimer()
-        hideIndicators()
+        hideIndicators(immediate: true)
         dwellDetector.reset()
         refreshScreenCache()
     }
@@ -132,29 +134,34 @@ final class EdgeTrigger: ShelfTrigger {
     private func handleDragBegan(at location: NSPoint) {
         dwellDetector.reset()
         cancelDwellTimer()
+        hideIndicators(immediate: true)
         refreshScreenCache()
 
-        guard isEnabled, AppSettings.shared.edgeEnabled else { return }
-        if AppSettings.shared.showEdgeIndicators,
-           let metrics = cachedMetrics(containing: location) {
-            showIndicators(on: metrics, at: location)
+        guard isEnabled, AppSettings.shared.edgeEnabled else {
+            isDragActive = false
+            return
         }
+        isDragActive = true
         evaluateEdge(at: location)
     }
 
     private func handleDragMoved(at location: NSPoint) {
+        onDragMoved?(location)
         guard isEnabled, AppSettings.shared.edgeEnabled else {
+            isDragActive = false
             cancelDwellTimer()
             dwellDetector.cancelPendingDwell()
-            hideIndicators()
+            hideIndicators(immediate: true)
             return
         }
+        isDragActive = true
         evaluateEdge(at: location)
     }
 
     private func handleDragEnded(droppedOnShelf: Bool) {
+        isDragActive = false
         cancelDwellTimer()
-        hideIndicators()
+        hideIndicators(immediate: true)
         invalidateScreenCache()
         dwellDetector.reset()
         onDragEnded?(droppedOnShelf)
@@ -178,41 +185,34 @@ final class EdgeTrigger: ShelfTrigger {
         lastMatchedScreenIndex = nil
     }
 
-    private func cachedMetrics(containing point: NSPoint) -> CachedScreenMetrics? {
+    private func ensureScreenCachePopulated() -> Bool {
         if cachedScreens.isEmpty {
             refreshScreenCache()
         }
-        guard !cachedScreens.isEmpty else { return nil }
+        return !cachedScreens.isEmpty
+    }
 
+    private func cachedMetrics(forDisplayID displayID: Int) -> CachedScreenMetrics? {
         if let lastIndex = lastMatchedScreenIndex,
            cachedScreens.indices.contains(lastIndex),
-           NSMouseInRect(point, cachedScreens[lastIndex].frame, false) {
+           cachedScreens[lastIndex].descriptor.id == displayID {
             return cachedScreens[lastIndex]
         }
-
-        guard let matchedIndex = DisplayGeometry.displayIndex(containing: point, in: cachedDescriptors),
-              cachedScreens.indices.contains(matchedIndex) else {
+        guard let index = cachedScreens.firstIndex(where: { $0.descriptor.id == displayID }) else {
             return nil
         }
-        lastMatchedScreenIndex = matchedIndex
-        return cachedScreens[matchedIndex]
+        lastMatchedScreenIndex = index
+        return cachedScreens[index]
     }
 
     // MARK: - Edge Detection
 
     private func evaluateEdge(at location: NSPoint) {
-        guard let metrics = cachedMetrics(containing: location) else {
+        guard ensureScreenCachePopulated() else {
             cancelDwellTimer()
             dwellDetector.cancelPendingDwell()
+            hideIndicators(immediate: true)
             return
-        }
-
-        if AppSettings.shared.showEdgeIndicators && dwellDetector.triggeredVisit == nil {
-            if !indicatorsVisible || indicatorScreen != metrics.screen {
-                showIndicators(on: metrics, at: location)
-            } else {
-                updateIndicatorProximity(location: location, metrics: metrics)
-            }
         }
 
         let now = CACurrentMediaTime()
@@ -227,8 +227,10 @@ final class EdgeTrigger: ShelfTrigger {
         switch action {
         case .none:
             cancelDwellTimer()
+            updateEdgeIndicator(at: location, pendingHit: nil)
         case .pending(let hit, let remainingDwell):
             scheduleDwellTimer(for: hit, remainingDwell: remainingDwell, now: now)
+            updateEdgeIndicator(at: location, pendingHit: hit)
         case .triggered(let hit):
             cancelDwellTimer()
             fireTrigger(for: hit, at: location)
@@ -245,30 +247,31 @@ final class EdgeTrigger: ShelfTrigger {
         sensitivity: EdgeCreationSensitivity,
         allowInnerEdges: Bool = true
     ) -> (ScreenEdge, TimeInterval)? {
+        let outerImmediateZone = sensitivity.outerImmediateZone
         let outerZone = sensitivity.outerEdgeZone
         let sharedZone = sensitivity.sharedEdgeZone
 
         if leftAllowed {
             if hasLeftAdjacent {
                 if allowInnerEdges && distToLeft <= sharedZone {
-                    return (.left, Constants.Trigger.sharedEdgeDwell)
+                    return (.left, sensitivity.sharedEdgeDwell)
                 }
-            } else if distToLeft <= Constants.Trigger.outerEdgeImmediateZone {
-                return (.left, Constants.Trigger.outerImmediateDwell)
+            } else if distToLeft <= outerImmediateZone {
+                return (.left, sensitivity.outerImmediateDwell)
             } else if distToLeft <= outerZone {
-                return (.left, Constants.Trigger.outerNormalDwell)
+                return (.left, sensitivity.outerNormalDwell)
             }
         }
 
         if rightAllowed {
             if hasRightAdjacent {
                 if allowInnerEdges && distToRight <= sharedZone {
-                    return (.right, Constants.Trigger.sharedEdgeDwell)
+                    return (.right, sensitivity.sharedEdgeDwell)
                 }
-            } else if distToRight <= Constants.Trigger.outerEdgeImmediateZone {
-                return (.right, Constants.Trigger.outerImmediateDwell)
+            } else if distToRight <= outerImmediateZone {
+                return (.right, sensitivity.outerImmediateDwell)
             } else if distToRight <= outerZone {
-                return (.right, Constants.Trigger.outerNormalDwell)
+                return (.right, sensitivity.outerNormalDwell)
             }
         }
 
@@ -307,13 +310,11 @@ final class EdgeTrigger: ShelfTrigger {
         guard isEnabled,
               AppSettings.shared.edgeEnabled,
               (NSEvent.pressedMouseButtons & 1) != 0 else {
+            hideIndicators(immediate: true)
             return
         }
 
-        if cachedDescriptors.isEmpty {
-            refreshScreenCache()
-        }
-        guard !cachedDescriptors.isEmpty else { return }
+        guard ensureScreenCachePopulated() else { return }
 
         let currentLocation = NSEvent.mouseLocation
         let fireTime = CACurrentMediaTime()
@@ -330,8 +331,9 @@ final class EdgeTrigger: ShelfTrigger {
             fireTrigger(for: hit, at: currentLocation)
         case .pending(let hit, let remainingDwell):
             scheduleDwellTimer(for: hit, remainingDwell: remainingDwell, now: fireTime)
+            updateEdgeIndicator(at: currentLocation, pendingHit: hit)
         case .none:
-            break
+            updateEdgeIndicator(at: currentLocation, pendingHit: nil)
         }
     }
 
@@ -348,7 +350,7 @@ final class EdgeTrigger: ShelfTrigger {
         }
         guard let targetScreen = resolvedScreen else { return }
 
-        hideIndicators()
+        hideIndicators(immediate: true)
         onTrigger?(.edge(edge: hit.edge.screenEdge, location: location, screen: targetScreen))
     }
 
@@ -360,142 +362,94 @@ final class EdgeTrigger: ShelfTrigger {
         scheduledDwellFireTime = 0
     }
 
-    // MARK: - Pooled Edge Glow Indicators
+    // MARK: - Single-Side Outermost-20% Edge Glow Indicator
 
-    private func isEdgeIndicatorAllowed(
-        _ edge: ScreenEdge,
-        on metrics: CachedScreenMetrics,
-        atY y: CGFloat
-    ) -> Bool {
+    private func updateEdgeIndicator(at location: NSPoint, pendingHit: EdgeHit?) {
         let settings = AppSettings.shared
-        guard settings.isEdgeAllowed(edge) else { return false }
-        if !settings.allowInnerDisplayEdges {
-            let isShared = DisplayGeometry.isSharedEdge(
-                of: metrics.descriptor,
-                edge: edge.displayEdge,
-                atY: y,
-                in: cachedDescriptors
-            )
-            if isShared {
-                return false
-            }
-        }
-        return true
-    }
-
-    private func showIndicators(on metrics: CachedScreenMetrics, at location: NSPoint) {
-        let settings = AppSettings.shared
-        guard settings.showEdgeIndicators else {
-            hideIndicators()
+        guard isDragActive,
+              isEnabled,
+              settings.edgeEnabled,
+              settings.showEdgeIndicators,
+              dwellDetector.triggeredVisit == nil else {
+            hideIndicators(immediate: true)
             return
         }
 
-        indicatorScreen = metrics.screen
-        indicatorsVisible = true
+        let resolvedGlow: ActiveEdgeGlow?
+        if let pendingHit, pendingHit.isSharedEdge {
+            // Preserve the approach-side seam glow across minor overshoot onto the neighbor display.
+            resolvedGlow = ActiveEdgeGlow(
+                displayID: pendingHit.displayID,
+                edge: pendingHit.edge,
+                proximity: 1.0
+            )
+        } else {
+            resolvedGlow = DisplayGeometry.activeEdgeGlow(
+                at: location,
+                in: cachedDescriptors,
+                isDragActive: isDragActive,
+                leftEdgeEnabled: settings.isEdgeAllowed(.left),
+                rightEdgeEnabled: settings.isEdgeAllowed(.right),
+                allowInnerEdges: settings.allowInnerDisplayEdges
+            )
+        }
 
-        let zone = Constants.Trigger.indicatorProximityZone
-        let distToLeft = max(0, location.x - metrics.frame.minX)
-        let distToRight = max(0, metrics.frame.maxX - location.x)
+        guard let glow = resolvedGlow,
+              let metrics = cachedMetrics(forDisplayID: glow.displayID) else {
+            hideIndicators(immediate: false)
+            return
+        }
 
-        if isEdgeIndicatorAllowed(.left, on: metrics, atY: location.y) {
-            let left: EdgeIndicatorWindow
-            if let existing = leftIndicator {
-                left = existing
-            } else {
-                left = EdgeIndicatorWindow(edge: .left, screen: metrics.screen, centerY: location.y)
-                leftIndicator = left
-            }
-            left.repositionVertically(
-                around: location.y,
+        let targetEdge = glow.edge.screenEdge
+        let switchedSideOrDisplay = activeIndicatorDisplayID != glow.displayID
+            || activeIndicatorEdge != glow.edge
+
+        let indicator: EdgeIndicatorWindow
+        if let existing = activeIndicator {
+            indicator = existing
+        } else {
+            let created = EdgeIndicatorWindow(edge: targetEdge, screen: metrics.screen, centerY: location.y)
+            activeIndicator = created
+            indicator = created
+        }
+
+        if switchedSideOrDisplay {
+            // Immediately clear any glow on the prior side/display before showing the new side.
+            indicator.hideImmediately()
+            activeIndicatorDisplayID = glow.displayID
+            activeIndicatorEdge = glow.edge
+            indicator.configure(
+                edge: targetEdge,
+                centerY: location.y,
                 screenFrame: metrics.frame,
                 visibleFrame: metrics.visibleFrame,
                 force: true
             )
-            let proximity = distToLeft < zone ? (1.0 - distToLeft / zone) : 0
-            left.fadeIn(initialProximity: proximity)
-        } else {
-            leftIndicator?.fadeOut()
+            indicator.fadeIn(initialProximity: glow.proximity)
+            return
         }
 
-        if isEdgeIndicatorAllowed(.right, on: metrics, atY: location.y) {
-            let right: EdgeIndicatorWindow
-            if let existing = rightIndicator {
-                right = existing
-            } else {
-                right = EdgeIndicatorWindow(edge: .right, screen: metrics.screen, centerY: location.y)
-                rightIndicator = right
-            }
-            right.repositionVertically(
-                around: location.y,
-                screenFrame: metrics.frame,
-                visibleFrame: metrics.visibleFrame,
-                force: true
-            )
-            let proximity = distToRight < zone ? (1.0 - distToRight / zone) : 0
-            right.fadeIn(initialProximity: proximity)
+        indicator.configure(
+            edge: targetEdge,
+            centerY: location.y,
+            screenFrame: metrics.frame,
+            visibleFrame: metrics.visibleFrame,
+            force: !indicator.isShowing
+        )
+        if !indicator.isShowing {
+            indicator.fadeIn(initialProximity: glow.proximity)
         } else {
-            rightIndicator?.fadeOut()
+            indicator.updateProximity(glow.proximity)
         }
     }
 
-    private func hideIndicators() {
-        indicatorsVisible = false
-        indicatorScreen = nil
-        leftIndicator?.fadeOut()
-        rightIndicator?.fadeOut()
-    }
-
-    private func updateIndicatorProximity(location: NSPoint, metrics: CachedScreenMetrics) {
-        let zone = Constants.Trigger.indicatorProximityZone
-        let distToLeft = max(0, location.x - metrics.frame.minX)
-        let distToRight = max(0, metrics.frame.maxX - location.x)
-
-        if isEdgeIndicatorAllowed(.left, on: metrics, atY: location.y) {
-            let left: EdgeIndicatorWindow
-            if let existing = leftIndicator {
-                left = existing
-            } else {
-                left = EdgeIndicatorWindow(edge: .left, screen: metrics.screen, centerY: location.y)
-                leftIndicator = left
-            }
-            left.repositionVertically(
-                around: location.y,
-                screenFrame: metrics.frame,
-                visibleFrame: metrics.visibleFrame,
-                force: !left.isVisible
-            )
-            let proximity = distToLeft < zone ? (1.0 - distToLeft / zone) : 0
-            if !left.isVisible {
-                left.fadeIn(initialProximity: proximity)
-            } else {
-                left.updateProximity(proximity)
-            }
+    private func hideIndicators(immediate: Bool) {
+        activeIndicatorDisplayID = nil
+        activeIndicatorEdge = nil
+        if immediate {
+            activeIndicator?.hideImmediately()
         } else {
-            leftIndicator?.fadeOut()
-        }
-
-        if isEdgeIndicatorAllowed(.right, on: metrics, atY: location.y) {
-            let right: EdgeIndicatorWindow
-            if let existing = rightIndicator {
-                right = existing
-            } else {
-                right = EdgeIndicatorWindow(edge: .right, screen: metrics.screen, centerY: location.y)
-                rightIndicator = right
-            }
-            right.repositionVertically(
-                around: location.y,
-                screenFrame: metrics.frame,
-                visibleFrame: metrics.visibleFrame,
-                force: !right.isVisible
-            )
-            let proximity = distToRight < zone ? (1.0 - distToRight / zone) : 0
-            if !right.isVisible {
-                right.fadeIn(initialProximity: proximity)
-            } else {
-                right.updateProximity(proximity)
-            }
-        } else {
-            rightIndicator?.fadeOut()
+            activeIndicator?.fadeOut()
         }
     }
 }

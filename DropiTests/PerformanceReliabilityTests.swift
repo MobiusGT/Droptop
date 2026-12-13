@@ -587,20 +587,20 @@ final class PerformanceReliabilityTests: XCTestCase {
     }
 
     func testEdgeCreationSensitivityZonesAndPersistence() {
-        // Low matches original constants exactly.
-        XCTAssertEqual(EdgeCreationSensitivity.low.outerEdgeZone, 20.0)
-        XCTAssertEqual(EdgeCreationSensitivity.low.sharedEdgeZone, 8.0)
-        XCTAssertEqual(EdgeCreationSensitivity.low.rearmDistance, 70.0)
+        // New Low adopts former High responsiveness.
+        XCTAssertEqual(EdgeCreationSensitivity.low.outerEdgeZone, 56.0)
+        XCTAssertEqual(EdgeCreationSensitivity.low.sharedEdgeZone, 18.0)
+        XCTAssertEqual(EdgeCreationSensitivity.low.rearmDistance, 106.0)
 
-        // Medium (~10% of shelf width / Color Only tab) & High (~20% of shelf width / Shelf Number tab).
-        XCTAssertEqual(EdgeCreationSensitivity.medium.outerEdgeZone, 28.0)
-        XCTAssertEqual(EdgeCreationSensitivity.high.outerEdgeZone, 56.0)
+        // Medium (~30% of shelf width) & High (~40% of shelf width) scale monotonically upward.
+        XCTAssertEqual(EdgeCreationSensitivity.medium.outerEdgeZone, 84.0)
+        XCTAssertEqual(EdgeCreationSensitivity.high.outerEdgeZone, 112.0)
         XCTAssertGreaterThan(EdgeCreationSensitivity.high.rearmDistance, EdgeCreationSensitivity.high.outerEdgeZone)
 
-        // At 26 pt from right outer edge: Low does not trigger, Medium & High do trigger.
+        // At 70 pt from right outer edge: Low (56 pt) does not trigger, Medium (84 pt) & High (112 pt) do trigger.
         XCTAssertNil(EdgeTrigger.evaluateMatchedEdge(
             distToLeft: 800,
-            distToRight: 26,
+            distToRight: 70,
             hasLeftAdjacent: false,
             hasRightAdjacent: false,
             leftAllowed: true,
@@ -609,7 +609,7 @@ final class PerformanceReliabilityTests: XCTestCase {
         ))
         XCTAssertEqual(EdgeTrigger.evaluateMatchedEdge(
             distToLeft: 800,
-            distToRight: 26,
+            distToRight: 70,
             hasLeftAdjacent: false,
             hasRightAdjacent: false,
             leftAllowed: true,
@@ -618,7 +618,7 @@ final class PerformanceReliabilityTests: XCTestCase {
         )?.0, .right)
         XCTAssertEqual(EdgeTrigger.evaluateMatchedEdge(
             distToLeft: 800,
-            distToRight: 26,
+            distToRight: 70,
             hasLeftAdjacent: false,
             hasRightAdjacent: false,
             leftAllowed: true,
@@ -626,9 +626,9 @@ final class PerformanceReliabilityTests: XCTestCase {
             sensitivity: .high
         )?.0, .right)
 
-        // At 54 pt from left outer edge: Low & Medium do not trigger, High does trigger.
+        // At 100 pt from left outer edge: Low (56 pt) & Medium (84 pt) do not trigger, High (112 pt) does trigger.
         XCTAssertNil(EdgeTrigger.evaluateMatchedEdge(
-            distToLeft: 54,
+            distToLeft: 100,
             distToRight: 800,
             hasLeftAdjacent: false,
             hasRightAdjacent: false,
@@ -637,7 +637,7 @@ final class PerformanceReliabilityTests: XCTestCase {
             sensitivity: .medium
         ))
         XCTAssertEqual(EdgeTrigger.evaluateMatchedEdge(
-            distToLeft: 54,
+            distToLeft: 100,
             distToRight: 800,
             hasLeftAdjacent: false,
             hasRightAdjacent: false,

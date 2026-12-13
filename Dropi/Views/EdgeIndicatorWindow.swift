@@ -3,7 +3,8 @@ import QuartzCore
 
 @MainActor
 final class EdgeIndicatorWindow: NSPanel {
-    let edge: ScreenEdge
+    private(set) var edge: ScreenEdge
+    private(set) var isShowing = false
     private let glowLayer = CAGradientLayer()
     private let barWidth: CGFloat = 6
     private let barHeight: CGFloat = 200
@@ -99,6 +100,23 @@ final class EdgeIndicatorWindow: NSPanel {
         CATransaction.commit()
     }
 
+    func configure(
+        edge newEdge: ScreenEdge,
+        centerY: CGFloat,
+        screenFrame: NSRect,
+        visibleFrame: NSRect,
+        force: Bool = false
+    ) {
+        let edgeChanged = (edge != newEdge)
+        edge = newEdge
+        repositionVertically(
+            around: centerY,
+            screenFrame: screenFrame,
+            visibleFrame: visibleFrame,
+            force: force || edgeChanged
+        )
+    }
+
     func repositionVertically(around centerY: CGFloat, on screen: NSScreen, force: Bool = false) {
         repositionVertically(
             around: centerY,
@@ -134,6 +152,7 @@ final class EdgeIndicatorWindow: NSPanel {
         refreshThemeColorIfNeeded()
         visibilityGeneration &+= 1
         let expectedGen = visibilityGeneration
+        isShowing = true
         isFadingIn = true
 
         let targetAlpha: CGFloat
@@ -175,9 +194,23 @@ final class EdgeIndicatorWindow: NSPanel {
         })
     }
 
+    func hideImmediately() {
+        visibilityGeneration &+= 1
+        isShowing = false
+        isFadingIn = false
+        lastQuantizedProximity = -1
+        glowLayer.removeAnimation(forKey: "edgeRevealSpring")
+        glowLayer.transform = CATransform3DIdentity
+        alphaValue = 0
+        if isVisible {
+            orderOut(nil)
+        }
+    }
+
     func fadeOut(completion: (() -> Void)? = nil) {
         visibilityGeneration &+= 1
         let expectedGen = visibilityGeneration
+        isShowing = false
         isFadingIn = false
         lastQuantizedProximity = -1
 
@@ -202,6 +235,7 @@ final class EdgeIndicatorWindow: NSPanel {
     }
 
     func updateProximity(_ proximity: CGFloat) {
+        guard isShowing else { return }
         let clamped = max(0, min(1, proximity))
         let bucket = Int((clamped * 50).rounded())
         guard bucket != lastQuantizedProximity else { return }

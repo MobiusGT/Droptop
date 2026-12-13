@@ -138,12 +138,7 @@ final class AppSettings: ObservableObject {
         rightEdgeEnabled = defaults.object(forKey: Keys.rightEdgeEnabled) as? Bool ?? true
         allowInnerDisplayEdges = Self.resolveAllowInnerDisplayEdges(in: defaults)
         showEdgeIndicators = defaults.object(forKey: Keys.showEdgeIndicators) as? Bool ?? true
-        if let rawSensitivity = defaults.string(forKey: Keys.edgeCreationSensitivity),
-           let parsedSensitivity = EdgeCreationSensitivity(rawValue: rawSensitivity) {
-            edgeCreationSensitivity = parsedSensitivity
-        } else {
-            edgeCreationSensitivity = .low
-        }
+        edgeCreationSensitivity = Self.resolveEdgeCreationSensitivity(in: defaults)
         shakeEnabled = defaults.object(forKey: Keys.shakeEnabled) as? Bool ?? false
         hotkeyEnabled = defaults.object(forKey: Keys.hotkeyEnabled) as? Bool ?? true
         autoRemoveOnDragOut = defaults.object(forKey: Keys.autoRemoveOnDragOut) as? Bool ?? true
@@ -273,6 +268,14 @@ final class AppSettings: ObservableObject {
         defaults.object(forKey: Keys.allowInnerDisplayEdges) as? Bool ?? true
     }
 
+    nonisolated static func resolveEdgeCreationSensitivity(in defaults: UserDefaults) -> EdgeCreationSensitivity {
+        guard let rawSensitivity = defaults.string(forKey: Keys.edgeCreationSensitivity),
+              let parsedSensitivity = EdgeCreationSensitivity(rawValue: rawSensitivity) else {
+            return .low
+        }
+        return parsedSensitivity
+    }
+
     /// Pure resolution helper migrating legacy `"standard"` / `"Standard"` values, legacy
     /// `prettyAutoHideTab == false`, or unknown strings to `AutoHideTabStyle.defaultStyle` (`.minimalColor`).
     nonisolated static func resolveAutoHideTabStyle(in defaults: UserDefaults) -> AutoHideTabStyle {
@@ -338,7 +341,7 @@ final class AppSettings: ObservableObject {
         static let rightEdgeEnabled = "rightEdgeEnabled"
         nonisolated static let allowInnerDisplayEdges = "allowInnerDisplayEdges"
         static let showEdgeIndicators = "showEdgeIndicators"
-        static let edgeCreationSensitivity = "edgeCreationSensitivity"
+        nonisolated static let edgeCreationSensitivity = "edgeCreationSensitivity"
         static let shakeEnabled = "shakeEnabled"
         static let hotkeyEnabled = "hotkeyEnabled"
         static let autoRemoveOnDragOut = "autoRemoveOnDragOut"

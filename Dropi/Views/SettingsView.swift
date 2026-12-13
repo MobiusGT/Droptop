@@ -476,6 +476,7 @@ struct SettingsView: View {
                     isOn: $settings.allowInnerDisplayEdges
                 )
                 settingsToggle("Edge glow indicator", icon: "sparkles", isOn: $settings.showEdgeIndicators)
+                    .help("Shows a single glow along the nearest enabled edge when dragging within the outer 20% of a display")
 
                 VStack(alignment: .leading, spacing: 7) {
                     HStack(spacing: 8) {
@@ -489,7 +490,7 @@ struct SettingsView: View {
                                 .font(.system(size: 11.5, weight: .medium))
                                 .foregroundStyle(palette.primaryTextColor)
 
-                            Text("How close to the screen edge a drag triggers a new shelf")
+                            Text("Controls edge trigger width and responsiveness")
                                 .font(.system(size: 9.5))
                                 .foregroundStyle(palette.secondaryTextColor)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -538,6 +539,7 @@ struct SettingsView: View {
                 .hoverDarken(in: RoundedRectangle(cornerRadius: 7.5))
         }
         .buttonStyle(.plain)
+        .help(sensitivity.helpDescription)
     }
 
     // MARK: - Other Triggers

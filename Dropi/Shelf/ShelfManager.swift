@@ -27,6 +27,10 @@ final class ShelfInstance {
     var isHovered: Bool = false
     var isDragHovered: Bool = false
     var openedTemporarilyForDrag: Bool = false
+    var supportsPullAwayRetraction: Bool = false
+    var temporaryTriggerAnchor: NSPoint?
+    var hasEnteredTemporaryShelf: Bool = false
+    var isDismissing: Bool = false
     var pendingDropGraceTask: DispatchWorkItem?
     var pendingAutoHideTask: DispatchWorkItem?
     var visibilityGeneration: UInt64 = 0
@@ -95,6 +99,9 @@ final class ShelfManager {
 
         triggerEngine.onTrigger = { [weak self] event in
             self?.handleTrigger(event)
+        }
+        triggerEngine.onExternalDragMoved = { [weak self] location in
+            self?.handleExternalDragMoved(at: location)
         }
         triggerEngine.onExternalDragEnded = { [weak self] droppedOnShelf in
             self?.handleExternalDragEnded(droppedOnShelf: droppedOnShelf)
@@ -232,14 +239,24 @@ final class ShelfManager {
         }
     }
 
-    func showForEdgeDrag(edge: ScreenEdge, cursorLocation: NSPoint, screen: NSScreen) {
+    func showForEdgeDrag(
+        edge: ScreenEdge,
+        cursorLocation: NSPoint,
+        screen: NSScreen,
+        fromEdgeTrigger: Bool = true
+    ) {
         lastEdgeUsed = edge
 
         if let hovered = shelves.first(where: { $0.isVisible && $0.panel.frame.insetBy(dx: -14, dy: -14).contains(cursorLocation) }) {
+            dismissTemporaryEmptyShelves(keepingID: hovered.id)
             hovered.pendingDropGraceTask?.cancel()
             hovered.pendingDropGraceTask = nil
             hovered.pendingAutoHideTask?.cancel()
             hovered.pendingAutoHideTask = nil
+            hovered.isDismissing = false
+            if hovered.openedTemporarilyForDrag {
+                hovered.hasEnteredTemporaryShelf = true
+            }
             hovered.visibilityGeneration &+= 1
             hovered.panel.prepareForShow()
             hovered.panel.orderFrontRegardless()
@@ -263,13 +280,20 @@ final class ShelfManager {
         }
 
         if let emptyShelf = shelves.first(where: {
-            $0.isVisible && $0.store.items.isEmpty && $0.dockedEdge == edge && $0.dockedScreen == screen
+            $0.isVisible && !$0.isDismissing && $0.store.items.isEmpty && $0.dockedEdge == edge && $0.dockedScreen == screen
         }) {
+            dismissTemporaryEmptyShelves(keepingID: emptyShelf.id)
             emptyShelf.pendingDropGraceTask?.cancel()
             emptyShelf.pendingDropGraceTask = nil
             emptyShelf.pendingAutoHideTask?.cancel()
             emptyShelf.pendingAutoHideTask = nil
+            emptyShelf.isDismissing = false
             emptyShelf.isAutoHidden = false
+            if emptyShelf.openedTemporarilyForDrag {
+                emptyShelf.supportsPullAwayRetraction = fromEdgeTrigger
+                emptyShelf.temporaryTriggerAnchor = cursorLocation
+                emptyShelf.hasEnteredTemporaryShelf = false
+            }
             emptyShelf.visibilityGeneration &+= 1
             emptyShelf.panel.prepareForShow()
             emptyShelf.panel.alphaValue = 1.0
@@ -291,18 +315,25 @@ final class ShelfManager {
             return
         }
 
+        // Strict single-temporary-empty-shelf invariant: dismiss any existing temporary empty
+        // shelf on another edge or display before opening a new one, leaving pinned, manual,
+        // and non-empty shelves untouched.
+        dismissTemporaryEmptyShelves(keepingID: nil)
+
         _ = createAndPresentShelf(
             edge: edge,
             preferredCenterY: cursorLocation.y,
             on: screen,
-            temporaryForDrag: true
+            temporaryForDrag: true,
+            supportsPullAwayRetraction: fromEdgeTrigger,
+            temporaryTriggerAnchor: cursorLocation
         )
     }
 
     func showForShake(at location: NSPoint) {
         guard let screen = DisplayGeometry.screen(containing: location) else { return }
         let edge: ScreenEdge = location.x < screen.frame.midX ? .left : .right
-        showForEdgeDrag(edge: edge, cursorLocation: location, screen: screen)
+        showForEdgeDrag(edge: edge, cursorLocation: location, screen: screen, fromEdgeTrigger: false)
     }
 
     func toggleOrCreateManual(near location: NSPoint? = nil) {
@@ -355,7 +386,7 @@ final class ShelfManager {
             margin: Constants.Shelf.edgeMargin
         )
 
-        if let emptyShelf = shelves.first(where: { $0.store.items.isEmpty }) {
+        if let emptyShelf = shelves.first(where: { !$0.isDismissing && $0.store.items.isEmpty }) {
             emptyShelf.pendingDropGraceTask?.cancel()
             emptyShelf.pendingDropGraceTask = nil
             emptyShelf.pendingAutoHideTask?.cancel()
@@ -365,6 +396,10 @@ final class ShelfManager {
             emptyShelf.isDockedToEdge = false
             emptyShelf.isAutoHidden = false
             emptyShelf.openedTemporarilyForDrag = false
+            emptyShelf.supportsPullAwayRetraction = false
+            emptyShelf.temporaryTriggerAnchor = nil
+            emptyShelf.hasEnteredTemporaryShelf = false
+            emptyShelf.isDismissing = false
             emptyShelf.expandedFrame = targetFrame
             emptyShelf.visibilityGeneration &+= 1
             emptyShelf.panel.prepareForShow()
@@ -529,6 +564,7 @@ final class ShelfManager {
             shelf.pendingDropGraceTask = nil
             shelf.pendingAutoHideTask?.cancel()
             shelf.pendingAutoHideTask = nil
+            shelf.isDismissing = false
             shelf.visibilityGeneration &+= 1
             shelf.panel.prepareForShow()
             shelf.panel.orderFrontRegardless()
@@ -832,6 +868,9 @@ final class ShelfManager {
     private func handleShelfDragHoverChanged(_ shelf: ShelfInstance, isDragHovering: Bool) {
         shelf.isDragHovered = isDragHovering
         if isDragHovering {
+            if shelf.openedTemporarilyForDrag {
+                shelf.hasEnteredTemporaryShelf = true
+            }
             revealShelfFromAutoHide(shelf)
         } else {
             scheduleAutoHideIfEligible(shelf, delay: Constants.Shelf.peekDelay)
@@ -1103,6 +1142,8 @@ final class ShelfManager {
         preferredCenterY: CGFloat,
         on screen: NSScreen,
         temporaryForDrag: Bool,
+        supportsPullAwayRetraction: Bool = false,
+        temporaryTriggerAnchor: NSPoint? = nil,
         anchoredFrameOverride: NSRect? = nil,
         animateIn: Bool = true
     ) -> ShelfInstance {
@@ -1180,6 +1221,10 @@ final class ShelfManager {
             expandedFrame: targetFrame
         )
         shelf.openedTemporarilyForDrag = temporaryForDrag
+        shelf.supportsPullAwayRetraction = temporaryForDrag && supportsPullAwayRetraction
+        shelf.temporaryTriggerAnchor = temporaryForDrag ? temporaryTriggerAnchor : nil
+        shelf.hasEnteredTemporaryShelf = false
+        shelf.isDismissing = false
         if anchoredFrameOverride != nil {
             shelf.isDockedToEdge = false
         }
@@ -1264,6 +1309,9 @@ final class ShelfManager {
                     shelf.pendingDropGraceTask?.cancel()
                     shelf.pendingDropGraceTask = nil
                     shelf.openedTemporarilyForDrag = false
+                    shelf.supportsPullAwayRetraction = false
+                    shelf.temporaryTriggerAnchor = nil
+                    shelf.hasEnteredTemporaryShelf = false
                 } else {
                     let decision = ShelfAutoCloseStateMachine.evaluate(
                         itemCount: shelf.store.items.count,
@@ -1324,6 +1372,10 @@ final class ShelfManager {
         shelf.pendingAutoHideTask?.cancel()
         shelf.pendingAutoHideTask = nil
         shelf.openedTemporarilyForDrag = false
+        shelf.supportsPullAwayRetraction = false
+        shelf.temporaryTriggerAnchor = nil
+        shelf.hasEnteredTemporaryShelf = false
+        shelf.isDismissing = false
         shelf.isAutoHidden = false
         shelf.visibilityGeneration &+= 1
 
@@ -1371,6 +1423,10 @@ final class ShelfManager {
         shelf.pendingAutoHideTask?.cancel()
         shelf.pendingAutoHideTask = nil
         shelf.openedTemporarilyForDrag = false
+        shelf.supportsPullAwayRetraction = false
+        shelf.temporaryTriggerAnchor = nil
+        shelf.hasEnteredTemporaryShelf = false
+        shelf.isDismissing = removeAfterHide
         shelf.isAutoHidden = false
 
         shelf.visibilityGeneration &+= 1
@@ -1493,19 +1549,86 @@ final class ShelfManager {
         shelf.pendingDropGraceTask?.cancel()
         shelf.pendingDropGraceTask = nil
         shelf.openedTemporarilyForDrag = false
+        shelf.supportsPullAwayRetraction = false
+        shelf.temporaryTriggerAnchor = nil
+        shelf.hasEnteredTemporaryShelf = false
         shelf.store.addMany(items)
         revealShelfFromAutoHide(shelf)
         scheduleAutoHideIfEligible(shelf, delay: Constants.Shelf.postDropPeekGrace)
     }
 
+    func handleExternalDragMoved(at location: NSPoint) {
+        let candidates = shelves.filter {
+            $0.openedTemporarilyForDrag && $0.supportsPullAwayRetraction && !$0.isDismissing
+        }
+        guard !candidates.isEmpty else { return }
+
+        for shelf in candidates {
+            if shelf.expandedFrame.contains(location) {
+                shelf.hasEnteredTemporaryShelf = true
+            }
+            guard let snapshot = temporaryShelfSnapshot(for: shelf) else { continue }
+            if TemporaryEmptyShelfPolicy.shouldRetractDuringDrag(
+                shelf: snapshot,
+                cursorLocation: location
+            ) {
+                hideShelfAnimated(shelf, removeAfterHide: true)
+            }
+        }
+    }
+
+    private func dismissTemporaryEmptyShelves(keepingID: UUID?) {
+        let snapshots = shelves.compactMap { temporaryShelfSnapshot(for: $0) }
+        let idsToDismiss = Set(
+            TemporaryEmptyShelfPolicy.temporaryEmptyShelfIDsToDismiss(
+                in: snapshots,
+                keepingID: keepingID
+            )
+        )
+        guard !idsToDismiss.isEmpty else { return }
+        for shelf in shelves where idsToDismiss.contains(shelf.id) {
+            hideShelfAnimated(shelf, removeAfterHide: true)
+        }
+    }
+
+    private func temporaryShelfSnapshot(for shelf: ShelfInstance) -> TemporaryShelfSnapshot? {
+        let displayFrame = (resolveScreen(for: shelf) ?? NSScreen.screens.first)?.frame ?? shelf.expandedFrame
+        return TemporaryShelfSnapshot(
+            id: shelf.id,
+            isVisible: shelf.isVisible && !shelf.isDismissing,
+            itemCount: shelf.store.items.count,
+            isPinned: shelf.store.isPinned,
+            openedTemporarilyForDrag: shelf.openedTemporarilyForDrag,
+            isDropTargeted: shelf.isDropTargeted,
+            isDragHovered: shelf.isDragHovered,
+            hasEnteredShelf: shelf.hasEnteredTemporaryShelf,
+            frame: shelf.expandedFrame,
+            dockedEdge: shelf.dockedEdge.displayEdge,
+            displayFrame: displayFrame,
+            triggerAnchor: shelf.temporaryTriggerAnchor
+        )
+    }
+
     private func handleExternalDragEnded(droppedOnShelf: Bool) {
-        for shelf in shelves {
+        let cursorLocation = NSEvent.mouseLocation
+        let currentShelves = shelves
+        for shelf in currentShelves {
             if shelf.openedTemporarilyForDrag {
                 if droppedOnShelf && !shelf.store.items.isEmpty {
                     shelf.pendingDropGraceTask?.cancel()
                     shelf.pendingDropGraceTask = nil
                     shelf.openedTemporarilyForDrag = false
+                    shelf.supportsPullAwayRetraction = false
+                    shelf.temporaryTriggerAnchor = nil
+                    shelf.hasEnteredTemporaryShelf = false
                     scheduleAutoHideIfEligible(shelf, delay: Constants.Shelf.postDropPeekGrace)
+                } else if let snapshot = temporaryShelfSnapshot(for: shelf),
+                          TemporaryEmptyShelfPolicy.shouldDismissImmediatelyOnDragEnd(
+                              shelf: snapshot,
+                              droppedOnShelf: droppedOnShelf,
+                              cursorLocation: cursorLocation
+                          ) {
+                    hideShelfAnimated(shelf, removeAfterHide: true)
                 } else {
                     scheduleTemporaryRetraction(for: shelf)
                 }
@@ -1522,7 +1645,8 @@ final class ShelfManager {
                 guard let self, let shelf else { return }
                 shelf.pendingDropGraceTask = nil
                 guard shelf.openedTemporarilyForDrag else { return }
-                let shouldDismiss = !shelf.isDropTargeted && ShelfAutoCloseStateMachine.evaluate(
+                let dragStillActive = (NSEvent.pressedMouseButtons & 1) != 0
+                let shouldDismiss = !(dragStillActive && shelf.isDropTargeted) && ShelfAutoCloseStateMachine.evaluate(
                     itemCount: shelf.store.items.count,
                     isPinned: shelf.store.isPinned,
                     autoCloseWhenEmptyEnabled: true,
@@ -1532,12 +1656,15 @@ final class ShelfManager {
                     self.hideShelfAnimated(shelf, removeAfterHide: true)
                 } else {
                     shelf.openedTemporarilyForDrag = false
+                    shelf.supportsPullAwayRetraction = false
+                    shelf.temporaryTriggerAnchor = nil
+                    shelf.hasEnteredTemporaryShelf = false
                     self.scheduleAutoHideIfEligible(shelf, delay: Constants.Shelf.postDropPeekGrace)
                 }
             }
         }
         shelf.pendingDropGraceTask = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
     }
 
     // MARK: - Geometry Helpers
@@ -1550,7 +1677,7 @@ final class ShelfManager {
         excluding excludedID: UUID
     ) -> NSRect {
         let occupiedFrames = shelves
-            .filter { $0.id != excludedID && $0.isVisible && $0.dockedEdge == edge && $0.dockedScreen == screen }
+            .filter { $0.id != excludedID && $0.isVisible && !$0.isDismissing && $0.dockedEdge == edge && $0.dockedScreen == screen }
             .map { $0.expandedFrame }
 
         let rawFrame = ShelfLayoutSolver.dockedFrame(

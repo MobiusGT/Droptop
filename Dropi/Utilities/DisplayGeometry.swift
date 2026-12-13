@@ -8,6 +8,15 @@ nonisolated enum DisplayEdge: String, CaseIterable, Hashable, Sendable {
     case right
 }
 
+/// Pure, actor-independent resolution for the single active edge glow indicator.
+nonisolated struct ActiveEdgeGlow: Equatable, Hashable, Sendable {
+    let displayID: Int
+    let edge: DisplayEdge
+    /// Normalized proximity in `0.0 ... 1.0`, where `0.0` is at the inner 20% boundary
+    /// and `1.0` is directly against the display border.
+    let proximity: CGFloat
+}
+
 /// Pure value-type snapshot of a macOS display in Cocoa global coordinates (bottom-left primary origin).
 nonisolated struct DisplayDescriptor: Equatable, Hashable, Sendable {
     let id: Int
@@ -33,6 +42,10 @@ nonisolated struct DisplayDescriptor: Equatable, Hashable, Sendable {
 nonisolated enum DisplayGeometry {
     /// Default horizontal tolerance (in points) when checking whether two displays share an edge.
     static let defaultAdjacencyTolerance: CGFloat = 4.0
+
+    /// Fraction of a display's width on each outer horizontal side (leftmost 20% and rightmost 20%)
+    /// eligible to show the edge glow indicator during an active drag.
+    static let edgeGlowBandFraction: CGFloat = 0.20
 
     /// Returns the primary display's Cocoa `maxY` (the height of the menu-bar display,
     /// matching `NSScreen.screens.first!.frame.maxY`). Never depends on `NSScreen.main`.
@@ -118,16 +131,16 @@ nonisolated enum DisplayGeometry {
         return displays[index]
     }
 
-    /// Returns `true` if another display directly abuts `display` along `edge`.
+    /// Returns the neighboring display directly abutting `display` along `edge`, if any.
     /// When `atY` is provided, checks that the neighboring display spans `atY` so overhanging
     /// portions of a vertically offset monitor remain outer edges.
-    static func isSharedEdge(
-        of display: DisplayDescriptor,
+    static func adjacentDisplay(
+        to display: DisplayDescriptor,
         edge: DisplayEdge,
         atY y: CGFloat? = nil,
         in displays: [DisplayDescriptor],
         adjacencyTolerance: CGFloat = defaultAdjacencyTolerance
-    ) -> Bool {
+    ) -> DisplayDescriptor? {
         let frame = display.frame
         for other in displays where other.id != display.id {
             let touchesHorizontally: Bool
@@ -141,16 +154,98 @@ nonisolated enum DisplayGeometry {
 
             if let y {
                 if y >= other.frame.minY && y <= other.frame.maxY {
-                    return true
+                    return other
                 }
             } else {
                 let verticalOverlap = min(frame.maxY, other.frame.maxY) - max(frame.minY, other.frame.minY)
                 if verticalOverlap > 10 {
-                    return true
+                    return other
                 }
             }
         }
-        return false
+        return nil
+    }
+
+    /// Returns `true` if another display directly abuts `display` along `edge`.
+    /// When `atY` is provided, checks that the neighboring display spans `atY` so overhanging
+    /// portions of a vertically offset monitor remain outer edges.
+    static func isSharedEdge(
+        of display: DisplayDescriptor,
+        edge: DisplayEdge,
+        atY y: CGFloat? = nil,
+        in displays: [DisplayDescriptor],
+        adjacencyTolerance: CGFloat = defaultAdjacencyTolerance
+    ) -> Bool {
+        adjacentDisplay(
+            to: display,
+            edge: edge,
+            atY: y,
+            in: displays,
+            adjacencyTolerance: adjacencyTolerance
+        ) != nil
+    }
+
+    // MARK: - Single-Side Outermost-20% Edge Glow Resolution
+
+    /// Resolves at most ONE active edge glow on ONE side of ONE display for `point`.
+    /// - Returns `nil` unless `isDragActive` is `true` AND `point` falls inside the leftmost
+    ///   20% (`x <= frame.minX + frame.width * 0.20`) or rightmost 20%
+    ///   (`x >= frame.maxX - frame.width * 0.20`) of its containing display, while honoring
+    ///   left/right edge settings and `allowInnerEdges` for shared display seams.
+    static func activeEdgeGlow(
+        at point: CGPoint,
+        in displays: [DisplayDescriptor],
+        isDragActive: Bool,
+        leftEdgeEnabled: Bool = true,
+        rightEdgeEnabled: Bool = true,
+        allowInnerEdges: Bool = true,
+        bandFraction: CGFloat = edgeGlowBandFraction
+    ) -> ActiveEdgeGlow? {
+        guard isDragActive,
+              bandFraction > 0,
+              bandFraction <= 0.5,
+              let display = display(containing: point, in: displays),
+              display.frame.width > 0 else {
+            return nil
+        }
+
+        let frame = display.frame
+        let bandWidth = frame.width * bandFraction
+        let leftThreshold = frame.minX + bandWidth
+        let rightThreshold = frame.maxX - bandWidth
+
+        let inLeftBand = point.x <= leftThreshold
+        let inRightBand = point.x >= rightThreshold
+
+        let candidateEdge: DisplayEdge
+        if inLeftBand && !inRightBand {
+            candidateEdge = .left
+        } else if inRightBand && !inLeftBand {
+            candidateEdge = .right
+        } else if inLeftBand && inRightBand {
+            let distToLeft = max(0, point.x - frame.minX)
+            let distToRight = max(0, frame.maxX - point.x)
+            candidateEdge = distToLeft <= distToRight ? .left : .right
+        } else {
+            return nil
+        }
+
+        switch candidateEdge {
+        case .left:
+            guard leftEdgeEnabled else { return nil }
+        case .right:
+            guard rightEdgeEnabled else { return nil }
+        }
+
+        if !allowInnerEdges && isSharedEdge(of: display, edge: candidateEdge, atY: point.y, in: displays) {
+            return nil
+        }
+
+        let distance = candidateEdge == .left
+            ? max(0, point.x - frame.minX)
+            : max(0, frame.maxX - point.x)
+        let proximity = max(0, min(1, 1.0 - (distance / bandWidth)))
+        return ActiveEdgeGlow(displayID: display.id, edge: candidateEdge, proximity: proximity)
     }
 
     // MARK: - Strict Visible-Frame Clamping

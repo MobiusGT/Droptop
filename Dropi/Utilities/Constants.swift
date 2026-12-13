@@ -6,8 +6,9 @@ enum ScreenEdge: String, CaseIterable, Sendable {
     case right
 }
 
-/// Controls how close to the left or right screen edge a drag must reach to summon a new shelf.
-enum EdgeCreationSensitivity: String, CaseIterable, Identifiable, Sendable {
+/// Controls how close to the left or right screen edge a drag must reach — and how
+/// responsively outer and shared display edges activate — to summon a new shelf.
+nonisolated enum EdgeCreationSensitivity: String, CaseIterable, Identifiable, Sendable {
     case low
     case medium
     case high
@@ -22,24 +23,90 @@ enum EdgeCreationSensitivity: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    /// Distance from an outer screen edge that triggers a new shelf.
-    /// - Low: original 20 pt zone
-    /// - Medium: ~10% of shelf width (~Handle Bar auto-hide width, 28 pt)
-    /// - High: ~20% of shelf width (~Shelf Number auto-hide width, 56 pt)
-    var outerEdgeZone: CGFloat {
+    var helpDescription: String {
         switch self {
-        case .low: return Constants.Trigger.outerEdgeZone
-        case .medium: return (Constants.Shelf.width * 0.10).rounded()
-        case .high: return (Constants.Shelf.width * 0.20).rounded()
+        case .low:
+            return "Balanced edge band (56 pt outer, 18 pt shared) with a deliberate pause"
+        case .medium:
+            return "Wider edge band (84 pt outer, 26 pt shared) with faster activation"
+        case .high:
+            return "Widest edge band (112 pt outer, 36 pt shared) with near-instant trigger"
         }
     }
 
-    /// Distance from a shared edge between adjacent displays (kept tighter for smooth cross-monitor drags).
+    /// Distance from an outer screen edge that triggers a new shelf.
+    /// - Low: adopts former High responsiveness (56 pt, ~20% of shelf width)
+    /// - Medium: noticeably wider outer trigger band (84 pt, ~30% of shelf width)
+    /// - High: widest practical outer trigger band (112 pt, ~40% of shelf width)
+    var outerEdgeZone: CGFloat {
+        switch self {
+        case .low: return Constants.Trigger.outerEdgeZone
+        case .medium: return 84.0
+        case .high: return 112.0
+        }
+    }
+
+    /// Distance from an outer screen edge that triggers the fastest outer-edge dwell tier.
+    var outerImmediateZone: CGFloat {
+        switch self {
+        case .low: return Constants.Trigger.outerEdgeImmediateZone
+        case .medium: return 10.0
+        case .high: return 18.0
+        }
+    }
+
+    /// Dwell duration when pressed tightly against an outer screen edge.
+    var outerImmediateDwell: TimeInterval {
+        switch self {
+        case .low: return Constants.Trigger.outerImmediateDwell
+        case .medium: return 0.03
+        case .high: return 0.015
+        }
+    }
+
+    /// Dwell duration inside the wider outer screen-edge band.
+    var outerNormalDwell: TimeInterval {
+        switch self {
+        case .low: return Constants.Trigger.outerNormalDwell
+        case .medium: return 0.08
+        case .high: return 0.04
+        }
+    }
+
+    /// Distance from a shared edge between adjacent displays on the approach display.
     var sharedEdgeZone: CGFloat {
         switch self {
         case .low: return Constants.Trigger.sharedEdgeZone
-        case .medium: return 12.0
-        case .high: return 18.0
+        case .medium: return 26.0
+        case .high: return 36.0
+        }
+    }
+
+    /// Distance past a shared display seam tolerated without breaking the approach-side lock.
+    var sharedEdgeOvershootTolerance: CGFloat {
+        switch self {
+        case .low: return Constants.Trigger.sharedEdgeOvershootTolerance
+        case .medium: return 22.0
+        case .high: return 28.0
+        }
+    }
+
+    /// Dwell duration required along a shared display seam before summoning a shelf.
+    var sharedEdgeDwell: TimeInterval {
+        switch self {
+        case .low: return Constants.Trigger.sharedEdgeDwell
+        case .medium: return 0.13
+        case .high: return 0.08
+        }
+    }
+
+    /// Maximum sustained pointer speed (pts/sec) tolerated while accumulating shared-edge dwell.
+    /// Higher-speed straight-through cross-display drags reset the dwell clock cleanly.
+    var sharedEdgeMaxSpeed: CGFloat {
+        switch self {
+        case .low: return Constants.Trigger.sharedEdgeMaxSpeed
+        case .medium: return 340.0
+        case .high: return 480.0
         }
     }
 
@@ -79,14 +146,17 @@ enum Constants {
     }
 
     enum Trigger {
-        static let dragMovementThreshold: CGFloat = 6.0
-        static let outerEdgeImmediateZone: CGFloat = 4.0
-        static let outerEdgeZone: CGFloat = 20.0
-        static let sharedEdgeZone: CGFloat = 8.0
-        static let outerImmediateDwell: TimeInterval = 0.06
-        static let outerNormalDwell: TimeInterval = 0.14
-        static let sharedEdgeDwell: TimeInterval = 0.25
-        static let rearmDistance: CGFloat = 70.0
+        nonisolated static let dragMovementThreshold: CGFloat = 6.0
+        nonisolated static let outerEdgeImmediateZone: CGFloat = 4.0
+        nonisolated static let outerEdgeZone: CGFloat = 56.0
+        nonisolated static let sharedEdgeZone: CGFloat = 18.0
+        nonisolated static let sharedEdgeOvershootTolerance: CGFloat = 16.0
+        nonisolated static let outerImmediateDwell: TimeInterval = 0.06
+        nonisolated static let outerNormalDwell: TimeInterval = 0.14
+        nonisolated static let sharedEdgeDwell: TimeInterval = 0.20
+        nonisolated static let sharedEdgeMaxSpeed: CGFloat = 220.0
+        nonisolated static let rearmDistance: CGFloat = 106.0
+        nonisolated static let edgeGlowBandFraction: CGFloat = 0.20
         static let indicatorProximityZone: CGFloat = 240.0
         static let watchdogInterval: TimeInterval = 0.10
         static let dockDragRecoveryInterval: TimeInterval = 0.25
