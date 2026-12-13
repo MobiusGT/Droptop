@@ -399,7 +399,8 @@ final class ShelfManager {
             edge: .right,
             preferredCenterY: screen.visibleFrame.midY,
             on: screen,
-            temporaryForDrag: false
+            temporaryForDrag: false,
+            animateIn: false
         )
 
         let demoItems = DemoModeSeedCatalog.makeShelfItems(in: shelf.store.stagingDirectory)
@@ -1102,7 +1103,8 @@ final class ShelfManager {
         preferredCenterY: CGFloat,
         on screen: NSScreen,
         temporaryForDrag: Bool,
-        anchoredFrameOverride: NSRect? = nil
+        anchoredFrameOverride: NSRect? = nil,
+        animateIn: Bool = true
     ) -> ShelfInstance {
         ShelfStore.pruneRetained()
         let number = nextAvailableShelfNumber()
@@ -1293,22 +1295,24 @@ final class ShelfManager {
         shelves.append(shelf)
 
         shelf.visibilityGeneration &+= 1
-        panel.prepareForShow()
-        let initialFrame = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? targetFrame : startFrame
-        panel.setFrame(initialFrame, display: false)
-        panel.alphaValue = 0.0
-        panel.orderFrontRegardless()
+        if animateIn {
+            panel.prepareForShow()
+            let initialFrame = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? targetFrame : startFrame
+            panel.setFrame(initialFrame, display: false)
+            panel.alphaValue = 0.0
+            panel.orderFrontRegardless()
 
-        panel.animatePanelFrame(
-            to: targetFrame,
-            alpha: 1.0,
-            perceptualDuration: 0.34,
-            bounce: 0.0,
-            crossfadeOnlyWhenReduceMotion: true
-        )
+            panel.animatePanelFrame(
+                to: targetFrame,
+                alpha: 1.0,
+                perceptualDuration: 0.34,
+                bounce: 0.0,
+                crossfadeOnlyWhenReduceMotion: true
+            )
 
-        if !temporaryForDrag && anchoredFrameOverride == nil {
-            scheduleAutoHideIfEligible(shelf, delay: Constants.Shelf.postDropPeekGrace)
+            if !temporaryForDrag && anchoredFrameOverride == nil {
+                scheduleAutoHideIfEligible(shelf, delay: Constants.Shelf.postDropPeekGrace)
+            }
         }
 
         return shelf

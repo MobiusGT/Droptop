@@ -26,6 +26,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         bindSettings()
         if demoConfig.isEnabled {
             _ = shelfManager?.presentDemoShelf(configuration: demoConfig)
+            if ProcessInfo.processInfo.arguments.contains("--demo-settings") {
+                shelfManager?.openSettings()
+            }
         }
     }
 
