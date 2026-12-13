@@ -1,0 +1,213 @@
+name: Release Droptop DMG
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (e.g., 1.0.0). Leave blank to use CFBundleShortVersionString from Info.plist.in."
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-droptop-dmg
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Test, Build, Package DMG & Release (arm64)
+    runs-on: xcode-27
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Resolve release version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+
+          trim() {
+            printf '%s' "$1" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'
+          }
+
+          read_plist_version() {
+            local plist_path="$1"
+            if [ ! -f "$plist_path" ]; then
+              return 1
+            fi
+            local val
+            val=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$plist_path" 2>/dev/null || true)
+            val=$(trim "$val")
+            case "$val" in
+              ""|*\$\(*) return 1 ;;
+              *) printf '%s' "$val"; return 0 ;;
+            esac
+          }
+
+          RAW_INPUT=$(trim "${INPUT_VERSION:-}")
+          APP_VERSION=""
+          VERSION_SOURCE=""
+
+          if [ -n "$RAW_INPUT" ]; then
+            APP_VERSION="${RAW_INPUT#[vV]}"
+            VERSION_SOURCE="workflow_dispatch input"
+          else
+            if APP_VERSION=$(read_plist_version "Info.plist.in"); then
+              VERSION_SOURCE="Info.plist.in"
+            elif APP_VERSION=$(read_plist_version "Dropi/Info.plist.in"); then
+              VERSION_SOURCE="Dropi/Info.plist.in"
+            elif APP_VERSION=$(read_plist_version "Info.plist"); then
+              VERSION_SOURCE="Info.plist"
+            elif APP_VERSION=$(read_plist_version "Dropi/Info.plist"); then
+              VERSION_SOURCE="Dropi/Info.plist"
+            fi
+
+            if [ -z "$APP_VERSION" ] && [ -f "Dropi.xcodeproj/project.pbxproj" ]; then
+              APP_VERSION=$(awk -F '=' '/MARKETING_VERSION[[:space:]]*=/ {
+                val = $2
+                gsub(/[[:space:]";]/, "", val)
+                if (val != "" && val !~ /^\$\(/) { print val; exit }
+              }' Dropi.xcodeproj/project.pbxproj)
+              if [ -n "$APP_VERSION" ]; then
+                VERSION_SOURCE="Dropi.xcodeproj/project.pbxproj (MARKETING_VERSION)"
+              fi
+            fi
+
+            if [ -z "$APP_VERSION" ]; then
+              APP_VERSION=$(xcodebuild -project Dropi.xcodeproj -scheme Dropi -configuration Release -showBuildSettings 2>/dev/null \
+                | awk -F ' = ' '/^[[:space:]]*MARKETING_VERSION = / {
+                    val = $2
+                    gsub(/^[[:space:]]+|[[:space:]]+$/, "", val)
+                    if (val != "" && val !~ /^\$\(/) { print val; exit }
+                  }')
+              if [ -n "$APP_VERSION" ]; then
+                VERSION_SOURCE="xcodebuild -showBuildSettings (MARKETING_VERSION)"
+              fi
+            fi
+
+            APP_VERSION="${APP_VERSION#[vV]}"
+          fi
+
+          if [ -z "$APP_VERSION" ]; then
+            echo "::error::Could not resolve a release version from inputs.version, Info.plist.in, Info.plist, or MARKETING_VERSION in Dropi.xcodeproj."
+            exit 1
+          fi
+
+          if ! printf '%s' "$APP_VERSION" | grep -Eq '^[0-9]+(\.[0-9]+)*([-+][0-9A-Za-z.-]+)?$'; then
+            echo "::error::Resolved release version '${APP_VERSION}' is not a valid version string."
+            exit 1
+          fi
+
+          TAG_NAME="v${APP_VERSION}"
+          echo "APP_VERSION=${APP_VERSION}" >> "$GITHUB_ENV"
+          echo "TAG_NAME=${TAG_NAME}" >> "$GITHUB_ENV"
+          echo "Resolved APP_VERSION=${APP_VERSION} (TAG_NAME=${TAG_NAME}) from ${VERSION_SOURCE}."
+
+      - name: Run unit tests
+        run: |
+          set -euo pipefail
+          xcodebuild test \
+            -project Dropi.xcodeproj \
+            -scheme Dropi \
+            -destination 'platform=macOS,arch=arm64'
+
+      - name: Build Release arm64 Droptop.app
+        run: |
+          set -euo pipefail
+          DERIVED_DATA_DIR="${RUNNER_TEMP}/DerivedData"
+          rm -rf "$DERIVED_DATA_DIR" build/Droptop.app
+          mkdir -p build
+
+          xcodebuild build \
+            -project Dropi.xcodeproj \
+            -scheme Dropi \
+            -configuration Release \
+            -derivedDataPath "$DERIVED_DATA_DIR" \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            MARKETING_VERSION="$APP_VERSION"
+
+          BUILT_APP="${DERIVED_DATA_DIR}/Build/Products/Release/Droptop.app"
+          if [ ! -d "$BUILT_APP" ]; then
+            echo "::error::Expected built app bundle at ${BUILT_APP}, but it was not found."
+            exit 1
+          fi
+
+          ditto "$BUILT_APP" build/Droptop.app
+
+      - name: Stamp version and ad-hoc sign Droptop.app
+        run: |
+          set -euo pipefail
+          INFO_PLIST="build/Droptop.app/Contents/Info.plist"
+          if [ ! -f "$INFO_PLIST" ]; then
+            echo "::error::Missing Info.plist at ${INFO_PLIST}."
+            exit 1
+          fi
+
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $APP_VERSION" "$INFO_PLIST" \
+            || /usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string $APP_VERSION" "$INFO_PLIST"
+
+          STAMPED_VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$INFO_PLIST")
+          if [ "$STAMPED_VERSION" != "$APP_VERSION" ]; then
+            echo "::error::CFBundleShortVersionString mismatch: expected '${APP_VERSION}', got '${STAMPED_VERSION}'."
+            exit 1
+          fi
+          echo "Verified Droptop.app CFBundleShortVersionString=${STAMPED_VERSION}"
+
+          codesign --force --deep --sign - build/Droptop.app
+          codesign --verify --deep --strict build/Droptop.app
+
+      - name: Package DMG with dmgbuild and generate SHA-256 checksum
+        run: |
+          set -euo pipefail
+          VENV_DIR="${RUNNER_TEMP}/dmg-venv"
+          BG_DIR="${RUNNER_TEMP}/dmg-bg"
+          DMG_NAME="Droptop-${APP_VERSION}-arm64.dmg"
+          DMG_PATH="build/${DMG_NAME}"
+
+          rm -rf "$VENV_DIR" "$BG_DIR" "$DMG_PATH" "${DMG_PATH}.sha256"
+          mkdir -p "$BG_DIR" build
+
+          python3 -m venv "$VENV_DIR"
+          "$VENV_DIR/bin/python" -m pip install --upgrade pip
+          "$VENV_DIR/bin/pip" install dmgbuild Pillow
+
+          "$VENV_DIR/bin/python" scripts/dmg/generate_background.py \
+            --output-dir "$BG_DIR" \
+            --app-name "Droptop" \
+            --tiff
+
+          if [ -f "${BG_DIR}/background.tiff" ]; then
+            BG_PATH="${BG_DIR}/background.tiff"
+          else
+            BG_PATH="${BG_DIR}/background.png"
+          fi
+
+          "$VENV_DIR/bin/dmgbuild" \
+            -s scripts/dmg/dmgbuild_settings.py \
+            -D app_path="build/Droptop.app" \
+            -D app_name="Droptop" \
+            -D background_path="$BG_PATH" \
+            "Droptop" \
+            "$DMG_PATH"
+
+          (cd build && shasum -a 256 "$DMG_NAME" > "${DMG_NAME}.sha256")
+          cat "build/${DMG_NAME}.sha256"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          DMG_NAME="Droptop-${APP_VERSION}-arm64.dmg"
+          gh release create "$TAG_NAME" \
+            "build/${DMG_NAME}" \
+            "build/${DMG_NAME}.sha256" \
+            --target "$GITHUB_SHA" \
+            --title "Droptop $TAG_NAME" \
+            --generate-notes
