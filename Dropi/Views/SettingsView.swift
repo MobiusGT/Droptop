@@ -401,7 +401,7 @@ struct SettingsView: View {
                 )
 
                 if settings.autoHideEnabled {
-                    LazyVGrid(columns: themeColumns, spacing: 6) {
+                    HStack(spacing: 5) {
                         ForEach(AutoHideTabStyle.allCases) { style in
                             autoHideStylePill(style)
                         }
@@ -438,17 +438,18 @@ struct SettingsView: View {
                 settings.autoHideTabStyle = style
             }
         } label: {
-            HStack(spacing: 6) {
+            HStack(spacing: 4) {
                 Image(systemName: style.systemImage)
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.system(size: 10.5, weight: .medium))
                 Text(style.displayName)
                     .font(.system(size: 10.5, weight: isSelected ? .semibold : .medium))
                     .lineLimit(1)
+                    .minimumScaleFactor(0.85)
             }
             .foregroundStyle(isSelected ? palette.accentForegroundColor : palette.primaryTextColor)
             .frame(maxWidth: .infinity)
             .padding(.vertical, 6)
-            .padding(.horizontal, 6)
+            .padding(.horizontal, 5)
             .background(
                 RoundedRectangle(cornerRadius: 8)
                     .fill(isSelected ? palette.accentColor : palette.controlFill)

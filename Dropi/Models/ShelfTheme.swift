@@ -2,16 +2,16 @@ import AppKit
 import SwiftUI
 
 enum AutoHideTabStyle: String, CaseIterable, Identifiable, Sendable {
-    case standard
     case fileIcons
     case shelfNumber
     case minimalColor
+
+    static let defaultStyle: AutoHideTabStyle = .minimalColor
 
     var id: String { rawValue }
 
     var displayName: String {
         switch self {
-        case .standard: return "Standard"
         case .fileIcons: return "Icons"
         case .shelfNumber: return "Shelf Number"
         case .minimalColor: return "Handle Bar"
@@ -20,7 +20,6 @@ enum AutoHideTabStyle: String, CaseIterable, Identifiable, Sendable {
 
     var systemImage: String {
         switch self {
-        case .standard: return "sidebar.right"
         case .fileIcons: return "square.grid.2x2.fill"
         case .shelfNumber: return "number.square.fill"
         case .minimalColor: return "rectangle.portrait.fill"
@@ -29,15 +28,20 @@ enum AutoHideTabStyle: String, CaseIterable, Identifiable, Sendable {
 
     var collapsedWidth: CGFloat {
         switch self {
-        case .standard: return Constants.Shelf.defaultAutoHideWidth
         case .minimalColor: return 26
         case .shelfNumber: return 54
         case .fileIcons: return 54
         }
     }
 
-    var usesCustomTabOverlay: Bool {
-        self != .standard
+    /// Pure fallback helper resolving persisted raw strings (including legacy `"standard"` /
+    /// `"Standard"` or unknown values) to a valid remaining style.
+    static func resolved(from rawValue: String?) -> AutoHideTabStyle {
+        guard let rawValue,
+              let style = AutoHideTabStyle(rawValue: rawValue) else {
+            return defaultStyle
+        }
+        return style
     }
 }
 

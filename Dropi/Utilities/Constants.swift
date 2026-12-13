@@ -64,8 +64,6 @@ enum Constants {
         static let cornerRadius: CGFloat = 16
         static let padding: CGFloat = 10
         static let edgeMargin: CGFloat = 8
-        /// Default collapsed width when Auto Hide shows raw shelf edge (~80% hidden).
-        static let defaultAutoHideWidth: CGFloat = 56
         static let peekDelay: TimeInterval = 0.45
         static let postDropPeekGrace: TimeInterval = 1.10
 

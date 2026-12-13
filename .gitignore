@@ -3,6 +3,7 @@ claude.md
 decisions.md
 .docs/
 .claude/
+/.llm-work-log.md
 
 # macOS & Xcode
 .DS_Store

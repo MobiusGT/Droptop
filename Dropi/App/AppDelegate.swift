@@ -122,123 +122,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         menu.addItem(.separator())
 
-        let autoHideToggle = NSMenuItem(title: "Auto Hide", action: #selector(toggleAutoHide), keyEquivalent: "")
-        autoHideToggle.target = self
-        autoHideToggle.state = settings.autoHideEnabled ? .on : .off
-        menu.addItem(autoHideToggle)
-
-        let autoHideStyleMenuItem = NSMenuItem(title: "Auto Hide Style", action: nil, keyEquivalent: "")
-        let autoHideStyleSubmenu = NSMenu()
-
-        for style in AutoHideTabStyle.allCases {
-            let item = NSMenuItem(title: style.displayName, action: #selector(selectAutoHideTabStyle(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = style.rawValue
-            item.state = (settings.autoHideTabStyle == style) ? .on : .off
-            autoHideStyleSubmenu.addItem(item)
-        }
-        autoHideStyleMenuItem.submenu = autoHideStyleSubmenu
-        menu.addItem(autoHideStyleMenuItem)
-
-        let themeMenuItem = NSMenuItem(title: "Theme (\(settings.shelfTheme.displayName))", action: nil, keyEquivalent: "")
-        let themeSubmenu = NSMenu()
-
-        let variationMenuItem = NSMenuItem(
-            title: "Shelf Color Variation (\(settings.colorVariationLevel.displayName))",
-            action: nil,
+        let triggerToggleTitle = settings.edgeEnabled ? "Pause Shelf Trigger" : "Enable Shelf Trigger"
+        let triggerToggle = NSMenuItem(
+            title: triggerToggleTitle,
+            action: #selector(toggleShelfTrigger),
             keyEquivalent: ""
         )
-        let variationSubmenu = NSMenu()
-        for level in ColorVariationLevel.allCases {
-            let item = NSMenuItem(
-                title: level.displayName,
-                action: #selector(selectColorVariationLevel(_:)),
-                keyEquivalent: ""
-            )
-            item.target = self
-            item.representedObject = level.rawValue
-            item.state = (settings.colorVariationLevel == level) ? .on : .off
-            variationSubmenu.addItem(item)
-        }
-        variationMenuItem.submenu = variationSubmenu
-        themeSubmenu.addItem(variationMenuItem)
-        themeSubmenu.addItem(.separator())
+        triggerToggle.target = self
+        menu.addItem(triggerToggle)
 
-        for candidate in ShelfTheme.adaptiveThemes {
-            let item = NSMenuItem(title: candidate.displayName, action: #selector(selectTheme(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = candidate.rawValue
-            item.state = (settings.shelfTheme == candidate) ? .on : .off
-            themeSubmenu.addItem(item)
-        }
-        themeSubmenu.addItem(.separator())
-
-        let darkGroupItem = NSMenuItem(title: "Dark Themes (\(ShelfTheme.darkThemes.count))", action: nil, keyEquivalent: "")
-        let darkSubmenu = NSMenu()
-        for candidate in ShelfTheme.darkThemes {
-            let item = NSMenuItem(title: candidate.displayName, action: #selector(selectTheme(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = candidate.rawValue
-            item.state = (settings.shelfTheme == candidate) ? .on : .off
-            darkSubmenu.addItem(item)
-        }
-        darkGroupItem.submenu = darkSubmenu
-        themeSubmenu.addItem(darkGroupItem)
-
-        let lightGroupItem = NSMenuItem(title: "Light Themes (\(ShelfTheme.lightThemes.count))", action: nil, keyEquivalent: "")
-        let lightSubmenu = NSMenu()
-        for candidate in ShelfTheme.lightThemes {
-            let item = NSMenuItem(title: candidate.displayName, action: #selector(selectTheme(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = candidate.rawValue
-            item.state = (settings.shelfTheme == candidate) ? .on : .off
-            lightSubmenu.addItem(item)
-        }
-        lightGroupItem.submenu = lightSubmenu
-        themeSubmenu.addItem(lightGroupItem)
-
-        themeMenuItem.submenu = themeSubmenu
-        menu.addItem(themeMenuItem)
-
-        menu.addItem(.separator())
-
-        let edgeToggle = NSMenuItem(title: "Enable Screen-Edge Trigger", action: #selector(toggleEdgeTrigger), keyEquivalent: "")
-        edgeToggle.target = self
-        edgeToggle.state = settings.edgeEnabled ? .on : .off
-        menu.addItem(edgeToggle)
-
-        let leftEdgeToggle = NSMenuItem(title: "Left Screen Edge", action: #selector(toggleLeftEdge), keyEquivalent: "")
-        leftEdgeToggle.target = self
-        leftEdgeToggle.state = settings.leftEdgeEnabled ? .on : .off
-        leftEdgeToggle.isEnabled = settings.edgeEnabled
-        menu.addItem(leftEdgeToggle)
-
-        let rightEdgeToggle = NSMenuItem(title: "Right Screen Edge", action: #selector(toggleRightEdge), keyEquivalent: "")
-        rightEdgeToggle.target = self
-        rightEdgeToggle.state = settings.rightEdgeEnabled ? .on : .off
-        rightEdgeToggle.isEnabled = settings.edgeEnabled
-        menu.addItem(rightEdgeToggle)
-
-        let sensitivityMenuItem = NSMenuItem(
-            title: "Window Creation Sensitivity (\(settings.edgeCreationSensitivity.displayName))",
-            action: nil,
+        let resetDragMonitorItem = NSMenuItem(
+            title: "Reset Drag Monitor",
+            action: #selector(resetDragMonitor),
             keyEquivalent: ""
         )
-        sensitivityMenuItem.isEnabled = settings.edgeEnabled
-        let sensitivitySubmenu = NSMenu()
-        for candidate in EdgeCreationSensitivity.allCases {
-            let item = NSMenuItem(
-                title: candidate.displayName,
-                action: #selector(selectEdgeCreationSensitivity(_:)),
-                keyEquivalent: ""
-            )
-            item.target = self
-            item.representedObject = candidate.rawValue
-            item.state = (settings.edgeCreationSensitivity == candidate) ? .on : .off
-            sensitivitySubmenu.addItem(item)
-        }
-        sensitivityMenuItem.submenu = sensitivitySubmenu
-        menu.addItem(sensitivityMenuItem)
+        resetDragMonitorItem.target = self
+        menu.addItem(resetDragMonitorItem)
 
         menu.addItem(.separator())
 
@@ -278,44 +177,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         shelfManager?.clearAndCloseAllShelves()
     }
 
-    @objc private func toggleAutoHide() {
-        AppSettings.shared.autoHideEnabled.toggle()
-    }
-
-    @objc private func selectAutoHideTabStyle(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String,
-              let style = AutoHideTabStyle(rawValue: raw) else { return }
-        AppSettings.shared.autoHideTabStyle = style
-    }
-
-    @objc private func selectTheme(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String,
-              let chosen = ShelfTheme(rawValue: raw) else { return }
-        AppSettings.shared.shelfTheme = chosen
-    }
-
-    @objc private func selectColorVariationLevel(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String,
-              let chosen = ColorVariationLevel(rawValue: raw) else { return }
-        AppSettings.shared.colorVariationLevel = chosen
-    }
-
-    @objc private func toggleEdgeTrigger() {
+    @objc private func toggleShelfTrigger() {
         AppSettings.shared.edgeEnabled.toggle()
     }
 
-    @objc private func toggleLeftEdge() {
-        AppSettings.shared.leftEdgeEnabled.toggle()
-    }
-
-    @objc private func toggleRightEdge() {
-        AppSettings.shared.rightEdgeEnabled.toggle()
-    }
-
-    @objc private func selectEdgeCreationSensitivity(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String,
-              let chosen = EdgeCreationSensitivity(rawValue: raw) else { return }
-        AppSettings.shared.edgeCreationSensitivity = chosen
+    @objc private func resetDragMonitor() {
+        // Milestone 1B: wire to full GlobalDragMonitor / TriggerEngine reset.
+        shelfManager?.refreshPermissionsIfNeeded()
     }
 
     @objc private func openSettings() {

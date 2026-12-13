@@ -27,8 +27,8 @@ struct ShelfContentView: View {
         )
     }
 
-    private var showCleanAutoHideTab: Bool {
-        dropHighlight.isAutoHidden && settings.autoHideTabStyle.usesCustomTabOverlay
+    private var isAutoHidden: Bool {
+        dropHighlight.isAutoHidden
     }
 
     private var growthAnchor: UnitPoint {
@@ -52,25 +52,23 @@ struct ShelfContentView: View {
                     .overlay(alignment: contentAlignment) {
                         fullShelfContent(palette: palette)
                             .frame(width: Constants.Shelf.width, height: geo.size.height)
-                            .scaleEffect(x: showCleanAutoHideTab ? 0.94 : 1.0, y: 1.0, anchor: growthAnchor)
-                            .opacity(showCleanAutoHideTab ? 0.0 : 1.0)
-                            .allowsHitTesting(!showCleanAutoHideTab)
+                            .scaleEffect(x: isAutoHidden ? 0.94 : 1.0, y: 1.0, anchor: growthAnchor)
+                            .opacity(isAutoHidden ? 0.0 : 1.0)
+                            .allowsHitTesting(!isAutoHidden)
                     }
                     .clipped()
 
                 // Layer 2: Auto-Hide edge tab fills the exact live collapsed window bounds
                 // (26pt for Handle Bar, 54pt for Icons / Shelf Number) and dissolves
                 // smoothly as the shelf grows out from behind it.
-                if settings.autoHideTabStyle.usesCustomTabOverlay {
-                    AutoHideTabView(
-                        store: store,
-                        style: settings.autoHideTabStyle,
-                        palette: palette
-                    )
-                    .frame(width: geo.size.width, height: geo.size.height)
-                    .opacity(showCleanAutoHideTab ? 1.0 : 0.0)
-                    .allowsHitTesting(false)
-                }
+                AutoHideTabView(
+                    store: store,
+                    style: settings.autoHideTabStyle,
+                    palette: palette
+                )
+                .frame(width: geo.size.width, height: geo.size.height)
+                .opacity(isAutoHidden ? 1.0 : 0.0)
+                .allowsHitTesting(false)
             }
             .frame(width: geo.size.width, height: geo.size.height)
             .clipped()
@@ -92,7 +90,7 @@ struct ShelfContentView: View {
         )
         .preferredColorScheme(palette.preferredColorScheme)
         .animation(.easeInOut(duration: 0.16), value: dropHighlight.isDropTargeted)
-        .animation(.easeOut(duration: 0.24), value: showCleanAutoHideTab)
+        .animation(.easeOut(duration: 0.24), value: isAutoHidden)
         .animation(.easeInOut(duration: 0.22), value: activeTheme)
         .animation(.easeInOut(duration: 0.22), value: settings.colorVariationLevel)
         .onChange(of: store.items.count) { _, newCount in

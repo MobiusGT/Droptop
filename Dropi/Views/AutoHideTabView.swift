@@ -9,8 +9,6 @@ struct AutoHideTabView: View {
     var body: some View {
         Group {
             switch style {
-            case .standard:
-                EmptyView()
             case .minimalColor:
                 minimalColorStrip
             case .shelfNumber:

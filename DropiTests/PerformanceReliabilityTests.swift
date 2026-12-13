@@ -669,19 +669,23 @@ final class PerformanceReliabilityTests: XCTestCase {
     func testUnifiedAutoHideStylesAndUpdatedDefaults() {
         XCTAssertEqual(
             AutoHideTabStyle.allCases.map(\.displayName),
-            ["Standard", "Icons", "Shelf Number", "Handle Bar"]
+            ["Icons", "Shelf Number", "Handle Bar"]
         )
-        XCTAssertFalse(AutoHideTabStyle.standard.usesCustomTabOverlay)
-        XCTAssertTrue(AutoHideTabStyle.fileIcons.usesCustomTabOverlay)
-        XCTAssertTrue(AutoHideTabStyle.shelfNumber.usesCustomTabOverlay)
-        XCTAssertTrue(AutoHideTabStyle.minimalColor.usesCustomTabOverlay)
 
-        XCTAssertEqual(Constants.Shelf.autoHideVisibleWidth(style: .standard), 56)
         XCTAssertEqual(Constants.Shelf.autoHideVisibleWidth(style: .fileIcons), 54)
         XCTAssertEqual(Constants.Shelf.autoHideVisibleWidth(style: .shelfNumber), 54)
         XCTAssertEqual(Constants.Shelf.autoHideVisibleWidth(style: .minimalColor), 26)
 
-        // Fresh UserDefaults resolves to the new defaults:
+        // Pure raw-value fallback resolves legacy "standard" / "Standard" and unknown strings.
+        XCTAssertEqual(AutoHideTabStyle.resolved(from: nil), .minimalColor)
+        XCTAssertEqual(AutoHideTabStyle.resolved(from: "standard"), .minimalColor)
+        XCTAssertEqual(AutoHideTabStyle.resolved(from: "Standard"), .minimalColor)
+        XCTAssertEqual(AutoHideTabStyle.resolved(from: "unknownStyle"), .minimalColor)
+        XCTAssertEqual(AutoHideTabStyle.resolved(from: "fileIcons"), .fileIcons)
+        XCTAssertEqual(AutoHideTabStyle.resolved(from: "shelfNumber"), .shelfNumber)
+        XCTAssertEqual(AutoHideTabStyle.resolved(from: "minimalColor"), .minimalColor)
+
+        // Fresh UserDefaults resolves to defaults:
         // Auto Hide ON, Handle Bar (.minimalColor), Shelf Color Variation Low.
         let suiteName = "com.local.Droptop.DefaultsTest.\(UUID().uuidString)"
         let freshDefaults = UserDefaults(suiteName: suiteName)!
@@ -691,19 +695,25 @@ final class PerformanceReliabilityTests: XCTestCase {
         XCTAssertEqual(AppSettings.resolveAutoHideTabStyle(in: freshDefaults), .minimalColor)
         XCTAssertEqual(AppSettings.resolveColorVariationLevel(in: freshDefaults), .low)
 
-        // Legacy preference migration: users who previously had Clean Auto hide disabled
-        // map seamlessly to the new "Standard" option.
+        // Legacy preference migration: users who previously had prettyAutoHideTab disabled
+        // fall back cleanly to Handle Bar (.minimalColor).
         freshDefaults.set(false, forKey: "prettyAutoHideTab")
         freshDefaults.set("fileIcons", forKey: "autoHideTabStyle")
-        XCTAssertEqual(AppSettings.resolveAutoHideTabStyle(in: freshDefaults), .standard)
+        XCTAssertEqual(AppSettings.resolveAutoHideTabStyle(in: freshDefaults), .minimalColor)
 
-        // Once prettyAutoHideTab is true, the chosen custom style is respected.
+        // Once prettyAutoHideTab is true, the chosen remaining style is respected.
         freshDefaults.set(true, forKey: "prettyAutoHideTab")
         XCTAssertEqual(AppSettings.resolveAutoHideTabStyle(in: freshDefaults), .fileIcons)
 
-        // Explicitly saved "standard" always resolves to .standard.
+        // Explicitly saved legacy "standard" or unknown value falls back to .minimalColor.
         freshDefaults.set("standard", forKey: "autoHideTabStyle")
-        XCTAssertEqual(AppSettings.resolveAutoHideTabStyle(in: freshDefaults), .standard)
+        XCTAssertEqual(AppSettings.resolveAutoHideTabStyle(in: freshDefaults), .minimalColor)
+
+        freshDefaults.set("Standard", forKey: "autoHideTabStyle")
+        XCTAssertEqual(AppSettings.resolveAutoHideTabStyle(in: freshDefaults), .minimalColor)
+
+        freshDefaults.set("legacyUnknown", forKey: "autoHideTabStyle")
+        XCTAssertEqual(AppSettings.resolveAutoHideTabStyle(in: freshDefaults), .minimalColor)
 
         // Explicit color variation level overrides default.
         freshDefaults.set("off", forKey: "colorVariationLevel")

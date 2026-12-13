@@ -45,12 +45,8 @@ final class AppSettings: ObservableObject {
     @Published var autoHideTabStyle: AutoHideTabStyle {
         didSet {
             UserDefaults.standard.set(autoHideTabStyle.rawValue, forKey: Keys.autoHideTabStyle)
-            UserDefaults.standard.set(autoHideTabStyle.usesCustomTabOverlay, forKey: Keys.prettyAutoHideTab)
+            UserDefaults.standard.removeObject(forKey: Keys.prettyAutoHideTab)
         }
-    }
-    /// Convenience mirror for whether the selected Auto Hide style uses a custom edge tab overlay.
-    var prettyAutoHideTab: Bool {
-        autoHideTabStyle.usesCustomTabOverlay
     }
     @Published var shelfTheme: ShelfTheme {
         didSet { UserDefaults.standard.set(shelfTheme.rawValue, forKey: Keys.shelfTheme) }
@@ -123,7 +119,14 @@ final class AppSettings: ObservableObject {
         autoHideWhenEmpty = defaults.object(forKey: Keys.autoHideWhenEmpty) as? Bool ?? true
         showCopyButtonInShelf = defaults.object(forKey: Keys.showCopyButtonInShelf) as? Bool ?? false
         autoHideEnabled = Self.resolveAutoHideEnabled(in: defaults)
-        autoHideTabStyle = Self.resolveAutoHideTabStyle(in: defaults)
+        let resolvedAutoHideTabStyle = Self.resolveAutoHideTabStyle(in: defaults)
+        autoHideTabStyle = resolvedAutoHideTabStyle
+        if defaults.object(forKey: Keys.prettyAutoHideTab) != nil ||
+           (defaults.object(forKey: Keys.autoHideTabStyle) != nil &&
+            defaults.string(forKey: Keys.autoHideTabStyle) != resolvedAutoHideTabStyle.rawValue) {
+            defaults.set(resolvedAutoHideTabStyle.rawValue, forKey: Keys.autoHideTabStyle)
+            defaults.removeObject(forKey: Keys.prettyAutoHideTab)
+        }
         if let rawTheme = defaults.string(forKey: Keys.shelfTheme),
            let parsedTheme = ShelfTheme(rawValue: rawTheme) {
             shelfTheme = parsedTheme
@@ -167,20 +170,14 @@ final class AppSettings: ObservableObject {
         defaults.object(forKey: Keys.autoHideEnabled) as? Bool ?? true
     }
 
+    /// Pure resolution helper migrating legacy `"standard"` / `"Standard"` values, legacy
+    /// `prettyAutoHideTab == false`, or unknown strings to `AutoHideTabStyle.defaultStyle` (`.minimalColor`).
     static func resolveAutoHideTabStyle(in defaults: UserDefaults) -> AutoHideTabStyle {
-        if let rawTabStyle = defaults.string(forKey: Keys.autoHideTabStyle),
-           rawTabStyle == AutoHideTabStyle.standard.rawValue {
-            return .standard
-        }
         if let legacyPretty = defaults.object(forKey: Keys.prettyAutoHideTab) as? Bool,
            !legacyPretty {
-            return .standard
+            return AutoHideTabStyle.defaultStyle
         }
-        if let rawTabStyle = defaults.string(forKey: Keys.autoHideTabStyle),
-           let parsedTabStyle = AutoHideTabStyle(rawValue: rawTabStyle) {
-            return parsedTabStyle
-        }
-        return .minimalColor
+        return AutoHideTabStyle.resolved(from: defaults.string(forKey: Keys.autoHideTabStyle))
     }
 
     static func resolveColorVariationLevel(in defaults: UserDefaults) -> ColorVariationLevel {
