@@ -32,7 +32,6 @@ else:
 
 # Disk image format and compression (UDZO = zlib-compressed read-only image).
 format = "UDZO"
-compression_level = 9
 size = None
 
 # DMG contents: bundle Droptop.app alongside an /Applications symlink.
