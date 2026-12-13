@@ -182,11 +182,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func resetDragMonitor() {
-        // Milestone 1B: wire to full GlobalDragMonitor / TriggerEngine reset.
-        shelfManager?.refreshPermissionsIfNeeded()
+        shelfManager?.resetDragMonitor()
     }
 
     @objc private func openSettings() {
+        // Never activate NSApp here so opening Settings never pulls the user to a different Space.
         shelfManager?.openSettings()
     }
 

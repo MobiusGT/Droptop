@@ -143,7 +143,7 @@ struct DragSessionStateMachine {
 
 private final class EventTapBox: @unchecked Sendable {
     var tap: CFMachPort?
-    var onMouseEvent: (@Sendable (CGEventType, CGFloat, CGFloat) -> Void)?
+    var onMouseEvent: (@Sendable (CGEventType, CGPoint, CGFloat, CGFloat) -> Void)?
     var onTapPermanentlyDisabled: (@Sendable () -> Void)?
 }
 
@@ -185,6 +185,9 @@ final class GlobalDragMonitor {
 
     private var eventTapBox: EventTapBox?
     private var eventTapRunLoopSource: CFRunLoopSource?
+    private var wakeObserver: NSObjectProtocol?
+    private var screenParametersObserver: NSObjectProtocol?
+    private var pendingWakeVerificationTask: DispatchWorkItem?
 
     var isMonitoringActive: Bool {
         isStarted
@@ -224,6 +227,8 @@ final class GlobalDragMonitor {
         resetWindowProbeCache()
         stateMachine.syncAfterInternalDrag(currentDragChangeCount: dragPasteboard.changeCount)
 
+        installSystemObserversIfNeeded()
+
         // Prefer the listen-only CGEventTap (covers the exact same leftMouseDown/Dragged/Up
         // mask as NSEvent monitors with zero duplicate processing). Fall back to passive
         // NSEvent global + local monitors whenever the tap is unavailable or disabled.
@@ -238,6 +243,7 @@ final class GlobalDragMonitor {
         isStarted = false
         resetWindowProbeCache()
 
+        removeSystemObservers()
         removeCocoaMonitors()
         removeEventTap()
         stopWatchdog()
@@ -245,6 +251,32 @@ final class GlobalDragMonitor {
 
         let transition = stateMachine.mouseUp(currentDragChangeCount: dragPasteboard.changeCount)
         dispatch(transition, deltaX: 0, deltaY: 0)
+    }
+
+    /// Safely tears down and recreates the drag event tap / fallback monitors and clears any
+    /// stale drag session state (used after sleep/wake, display changes, or 1-click recovery).
+    func reset(reason: String = "manual") {
+        cancelPendingWakeVerification()
+        stopWatchdog()
+        resetWindowProbeCache()
+
+        let transition = stateMachine.mouseUp(currentDragChangeCount: dragPasteboard.changeCount)
+        dispatch(transition, deltaX: 0, deltaY: 0)
+
+        guard isStarted else { return }
+
+        removeEventTap()
+        removeCocoaMonitors()
+        stopDockRecoveryProbe()
+
+        stateMachine.syncAfterInternalDrag(currentDragChangeCount: dragPasteboard.changeCount)
+        installSystemObserversIfNeeded()
+
+        if !installListenOnlyEventTapIfPermitted() {
+            installCocoaMonitorsIfNeeded()
+        }
+        startDockRecoveryProbe()
+        dragMonitorLogger.info("Reset drag monitor (\(reason, privacy: .public)).")
     }
 
     func notifyDropCompletedOnShelf() {
@@ -261,10 +293,92 @@ final class GlobalDragMonitor {
     }
 
     func refreshEventTapIfNeeded() {
-        guard isStarted, eventTapBox == nil else { return }
+        guard isStarted else { return }
+
+        if let tap = eventTapBox?.tap {
+            if !CFMachPortIsValid(tap) {
+                removeEventTap()
+                if !installListenOnlyEventTapIfPermitted() {
+                    installCocoaMonitorsIfNeeded()
+                }
+                return
+            }
+            if !CGEvent.tapIsEnabled(tap: tap) {
+                CGEvent.tapEnable(tap: tap, enable: true)
+                if !CGEvent.tapIsEnabled(tap: tap) {
+                    removeEventTap()
+                    if !installListenOnlyEventTapIfPermitted() {
+                        installCocoaMonitorsIfNeeded()
+                    }
+                }
+            }
+            return
+        }
+
         if installListenOnlyEventTapIfPermitted() {
             removeCocoaMonitors()
         }
+    }
+
+    // MARK: - Sleep/Wake & Display Change Recovery Observers
+
+    private func installSystemObserversIfNeeded() {
+        if wakeObserver == nil {
+            wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.didWakeNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.recoverAfterSystemEvent(reason: "didWake", scheduleFollowUpCheck: true)
+                }
+            }
+        }
+
+        if screenParametersObserver == nil {
+            screenParametersObserver = NotificationCenter.default.addObserver(
+                forName: NSApplication.didChangeScreenParametersNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.recoverAfterSystemEvent(reason: "didChangeScreenParameters", scheduleFollowUpCheck: false)
+                }
+            }
+        }
+    }
+
+    private func removeSystemObservers() {
+        cancelPendingWakeVerification()
+        if let wakeObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
+            self.wakeObserver = nil
+        }
+        if let screenParametersObserver {
+            NotificationCenter.default.removeObserver(screenParametersObserver)
+            self.screenParametersObserver = nil
+        }
+    }
+
+    private func recoverAfterSystemEvent(reason: String, scheduleFollowUpCheck: Bool) {
+        guard isStarted else { return }
+        reset(reason: reason)
+
+        guard scheduleFollowUpCheck else { return }
+        let verification = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.pendingWakeVerificationTask = nil
+                self.refreshEventTapIfNeeded()
+            }
+        }
+        pendingWakeVerificationTask = verification
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: verification)
+    }
+
+    private func cancelPendingWakeVerification() {
+        pendingWakeVerificationTask?.cancel()
+        pendingWakeVerificationTask = nil
     }
 
     // MARK: - Passive NSEvent Fallback Monitors
@@ -350,9 +464,22 @@ final class GlobalDragMonitor {
         }
     }
 
-    func handleTapEvent(_ type: CGEventType, deltaX: CGFloat = 0, deltaY: CGFloat = 0) {
+    func handleTapEvent(
+        _ type: CGEventType,
+        quartzLocation: CGPoint? = nil,
+        deltaX: CGFloat = 0,
+        deltaY: CGFloat = 0
+    ) {
         guard isStarted else { return }
-        let location = NSEvent.mouseLocation
+        // Always convert CGEvent.location using the primary display height
+        // (`NSScreen.screens.first!.frame.maxY`), never `NSScreen.main`.
+        let location: NSPoint
+        if let quartzLocation,
+           let converted = DisplayGeometry.cocoaPoint(fromQuartz: quartzLocation, screens: NSScreen.screens) {
+            location = converted
+        } else {
+            location = NSEvent.mouseLocation
+        }
         switch type {
         case .leftMouseDown:
             FilenameTooltipController.shared.hide()
@@ -536,14 +663,24 @@ final class GlobalDragMonitor {
 
         let box = EventTapBox()
         // Source is added to CFRunLoopGetMain(), so callbacks execute synchronously on the main thread.
-        box.onMouseEvent = { eventType, dx, dy in
+        box.onMouseEvent = { eventType, quartzLocation, dx, dy in
             if Thread.isMainThread {
                 MainActor.assumeIsolated {
-                    GlobalDragMonitor.shared.handleTapEvent(eventType, deltaX: dx, deltaY: dy)
+                    GlobalDragMonitor.shared.handleTapEvent(
+                        eventType,
+                        quartzLocation: quartzLocation,
+                        deltaX: dx,
+                        deltaY: dy
+                    )
                 }
             } else {
                 DispatchQueue.main.async {
-                    GlobalDragMonitor.shared.handleTapEvent(eventType, deltaX: dx, deltaY: dy)
+                    GlobalDragMonitor.shared.handleTapEvent(
+                        eventType,
+                        quartzLocation: quartzLocation,
+                        deltaX: dx,
+                        deltaY: dy
+                    )
                 }
             }
         }
@@ -575,9 +712,10 @@ final class GlobalDragMonitor {
             }
 
             if type == .leftMouseDown || type == .leftMouseDragged || type == .leftMouseUp {
+                let quartzLocation = event.location
                 let dx = CGFloat(event.getDoubleValueField(.mouseEventDeltaX))
                 let dy = CGFloat(event.getDoubleValueField(.mouseEventDeltaY))
-                box.onMouseEvent?(type, dx, dy)
+                box.onMouseEvent?(type, quartzLocation, dx, dy)
             }
 
             return Unmanaged.passUnretained(event)

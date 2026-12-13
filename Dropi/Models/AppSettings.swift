@@ -16,6 +16,9 @@ final class AppSettings: ObservableObject {
     @Published var rightEdgeEnabled: Bool {
         didSet { UserDefaults.standard.set(rightEdgeEnabled, forKey: Keys.rightEdgeEnabled) }
     }
+    @Published var allowInnerDisplayEdges: Bool {
+        didSet { UserDefaults.standard.set(allowInnerDisplayEdges, forKey: Keys.allowInnerDisplayEdges) }
+    }
     @Published var showEdgeIndicators: Bool {
         didSet { UserDefaults.standard.set(showEdgeIndicators, forKey: Keys.showEdgeIndicators) }
     }
@@ -106,6 +109,7 @@ final class AppSettings: ObservableObject {
         edgeEnabled = defaults.object(forKey: Keys.edgeEnabled) as? Bool ?? true
         leftEdgeEnabled = defaults.object(forKey: Keys.leftEdgeEnabled) as? Bool ?? true
         rightEdgeEnabled = defaults.object(forKey: Keys.rightEdgeEnabled) as? Bool ?? true
+        allowInnerDisplayEdges = Self.resolveAllowInnerDisplayEdges(in: defaults)
         showEdgeIndicators = defaults.object(forKey: Keys.showEdgeIndicators) as? Bool ?? true
         if let rawSensitivity = defaults.string(forKey: Keys.edgeCreationSensitivity),
            let parsedSensitivity = EdgeCreationSensitivity(rawValue: rawSensitivity) {
@@ -168,6 +172,10 @@ final class AppSettings: ObservableObject {
 
     static func resolveAutoHideEnabled(in defaults: UserDefaults) -> Bool {
         defaults.object(forKey: Keys.autoHideEnabled) as? Bool ?? true
+    }
+
+    nonisolated static func resolveAllowInnerDisplayEdges(in defaults: UserDefaults) -> Bool {
+        defaults.object(forKey: Keys.allowInnerDisplayEdges) as? Bool ?? true
     }
 
     /// Pure resolution helper migrating legacy `"standard"` / `"Standard"` values, legacy
@@ -233,6 +241,7 @@ final class AppSettings: ObservableObject {
         static let edgeEnabled = "edgeEnabled"
         static let leftEdgeEnabled = "leftEdgeEnabled"
         static let rightEdgeEnabled = "rightEdgeEnabled"
+        nonisolated static let allowInnerDisplayEdges = "allowInnerDisplayEdges"
         static let showEdgeIndicators = "showEdgeIndicators"
         static let edgeCreationSensitivity = "edgeCreationSensitivity"
         static let shakeEnabled = "shakeEnabled"
@@ -255,6 +264,7 @@ final class AppSettings: ObservableObject {
             edgeEnabled: .bool,
             leftEdgeEnabled: .bool,
             rightEdgeEnabled: .bool,
+            allowInnerDisplayEdges: .bool,
             showEdgeIndicators: .bool,
             shakeEnabled: .bool,
             hotkeyEnabled: .bool,

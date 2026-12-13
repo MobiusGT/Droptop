@@ -76,9 +76,10 @@ final class ShelfManager {
     private var snapPreviewEdge: ScreenEdge?
     private var snapPreviewScreen: NSScreen?
 
-    // Virtual Desktop (Space) & hover reconciliation so open shelves NEVER stay stuck
-    // expanded after switching Spaces or when AppKit drops a mouseExited event.
+    // Virtual Desktop (Space), display reconfiguration & hover reconciliation so open shelves
+    // stay clamped inside live displays and NEVER stay stuck expanded after switching Spaces.
     private var spaceChangeObserver: NSObjectProtocol?
+    private var screenParametersObserver: NSObjectProtocol?
     private var autoHideWatchdogTimer: Timer?
 
     var hasVisibleShelves: Bool {
@@ -137,6 +138,16 @@ final class ShelfManager {
                 self?.handleActiveSpaceDidChange()
             }
         }
+
+        screenParametersObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.handleScreenParametersDidChange()
+            }
+        }
     }
 
     func shutdown() {
@@ -145,6 +156,10 @@ final class ShelfManager {
         if let observer = spaceChangeObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(observer)
             spaceChangeObserver = nil
+        }
+        if let observer = screenParametersObserver {
+            NotificationCenter.default.removeObserver(observer)
+            screenParametersObserver = nil
         }
         cancellables.removeAll()
         ShelfQuickLookController.shared.closeAndCleanup(synchronous: true)
@@ -164,9 +179,7 @@ final class ShelfManager {
         shelves.removeAll()
         randomThemePicker.reset()
         if let settingsWindow {
-            settingsWindow.isReleasedWhenClosed = false
-            settingsWindow.orderOut(nil)
-            settingsWindow.close()
+            settingsWindow.teardown()
         }
         settingsWindow = nil
         ShelfStore.cleanupAllStagingDirectories(at: stagingRoot)
@@ -174,6 +187,11 @@ final class ShelfManager {
 
     func refreshPermissionsIfNeeded() {
         triggerEngine.refreshPermissionsIfNeeded()
+    }
+
+    func resetDragMonitor() {
+        triggerEngine.resetDragMonitor()
+        handleScreenParametersDidChange()
     }
 
     private func applyThemeAppearanceToAllWindows(_ theme: ShelfTheme) {
@@ -280,7 +298,7 @@ final class ShelfManager {
     }
 
     func showForShake(at location: NSPoint) {
-        guard let screen = ScreenGeometry.screen(containing: location) else { return }
+        guard let screen = DisplayGeometry.screen(containing: location) else { return }
         let edge: ScreenEdge = location.x < screen.frame.midX ? .left : .right
         showForEdgeDrag(edge: edge, cursorLocation: location, screen: screen)
     }
@@ -302,7 +320,7 @@ final class ShelfManager {
         initialItems: [ShelfItem] = []
     ) -> ShelfInstance? {
         let anchor = location ?? NSEvent.mouseLocation
-        guard let screen = ScreenGeometry.screen(containing: anchor) ?? NSScreen.main ?? NSScreen.screens.first else {
+        guard let screen = DisplayGeometry.screen(containing: anchor) ?? NSScreen.screens.first else {
             return nil
         }
         let targetEdge = edge ?? lastEdgeUsed
@@ -414,7 +432,7 @@ final class ShelfManager {
             settingsWindow = SettingsWindow()
         }
         settingsWindow?.appearance = AppSettings.shared.shelfTheme.nsAppearance
-        let screen = ScreenGeometry.screen(containing: NSEvent.mouseLocation) ?? NSScreen.main ?? NSScreen.screens.first
+        let screen = DisplayGeometry.screen(containing: NSEvent.mouseLocation) ?? NSScreen.screens.first
         if let screen {
             settingsWindow?.showCentered(on: screen)
         }
@@ -486,6 +504,9 @@ final class ShelfManager {
 
     func handleActiveSpaceDidChange() {
         FilenameTooltipController.shared.hide()
+        for shelf in shelves where shelf.isVisible {
+            shelf.panel.ensureSpacesCollectionBehavior()
+        }
         guard AppSettings.shared.autoHideEnabled else {
             updateAutoHideWatchdog()
             return
@@ -579,13 +600,51 @@ final class ShelfManager {
         updateAutoHideWatchdog()
     }
 
+    func handleScreenParametersDidChange() {
+        hideSnapPreview()
+        for shelf in shelves {
+            guard let screen = resolveScreen(for: shelf) else { continue }
+            shelf.dockedScreen = screen
+            let clampedExpanded = DisplayGeometry.clampShelfFrame(
+                shelf.expandedFrame,
+                toVisibleFrame: screen.visibleFrame,
+                margin: Constants.Shelf.edgeMargin
+            )
+            shelf.expandedFrame = clampedExpanded
+
+            guard shelf.isVisible, !shelf.isManuallyMoving else { continue }
+            shelf.panel.ensureSpacesCollectionBehavior()
+            let targetFrame: NSRect
+            if shelf.isAutoHidden {
+                targetFrame = ShelfLayoutSolver.autoHideFrame(
+                    from: clampedExpanded,
+                    edge: shelf.dockedEdge,
+                    screenFrame: screen.frame,
+                    visibleWidth: currentAutoHideVisibleWidth()
+                )
+            } else {
+                targetFrame = clampedExpanded
+            }
+            if shelf.panel.frame != targetFrame {
+                shelf.panel.setFrame(targetFrame, display: true)
+            }
+        }
+    }
+
+    private func resolveScreen(for shelf: ShelfInstance) -> NSScreen? {
+        let liveScreens = NSScreen.screens
+        if let docked = shelf.dockedScreen, liveScreens.contains(docked) {
+            return docked
+        }
+        let center = NSPoint(x: shelf.expandedFrame.midX, y: shelf.expandedFrame.midY)
+        return DisplayGeometry.screen(containing: center, in: liveScreens) ?? liveScreens.first
+    }
+
     func refreshAutoHiddenShelfFrames(style: AutoHideTabStyle? = nil) {
         let resolvedStyle = style ?? AppSettings.shared.autoHideTabStyle
         let visibleWidth = Constants.Shelf.autoHideVisibleWidth(style: resolvedStyle)
         for shelf in shelves where shelf.isVisible && shelf.isAutoHidden {
-            guard let screen = shelf.dockedScreen
-                    ?? ScreenGeometry.screen(containing: NSPoint(x: shelf.expandedFrame.midX, y: shelf.expandedFrame.midY))
-                    ?? NSScreen.main else {
+            guard let screen = resolveScreen(for: shelf) else {
                 continue
             }
             let updatedFrame = ShelfLayoutSolver.autoHideFrame(
@@ -610,7 +669,7 @@ final class ShelfManager {
         }
         // Include the thin outer margin between the shelf and the exact monitor border so
         // parking the mouse right against the screen edge after un-hiding never causes bounce.
-        guard let screen = shelf.dockedScreen ?? NSScreen.main else { return false }
+        guard let screen = resolveScreen(for: shelf) else { return false }
         let inVerticalSpan = point.y >= frame.minY - 2 && point.y <= frame.maxY + 2
         guard inVerticalSpan else { return false }
         switch shelf.dockedEdge {
@@ -722,9 +781,7 @@ final class ShelfManager {
             return
         }
 
-        guard let screen = shelf.dockedScreen
-                ?? ScreenGeometry.screen(containing: NSPoint(x: shelf.expandedFrame.midX, y: shelf.expandedFrame.midY))
-                ?? NSScreen.main else {
+        guard let screen = resolveScreen(for: shelf) else {
             return
         }
 
@@ -769,8 +826,7 @@ final class ShelfManager {
         var left: [NSRect] = []
         var right: [NSRect] = []
         for other in shelves where other.id != excludedID && other.isVisible {
-            let otherScreen = other.dockedScreen
-                ?? ScreenGeometry.screen(containing: NSPoint(x: other.expandedFrame.midX, y: other.expandedFrame.midY))
+            let otherScreen = resolveScreen(for: other)
             guard otherScreen == screen else { continue }
             switch other.dockedEdge {
             case .left:
@@ -784,7 +840,9 @@ final class ShelfManager {
 
     private func handleShelfManualMoveUpdated(_ shelf: ShelfInstance, currentFrame: NSRect, cursorPoint: NSPoint) {
         let center = NSPoint(x: currentFrame.midX, y: currentFrame.midY)
-        guard let screen = ScreenGeometry.screen(containing: center) ?? shelf.dockedScreen ?? NSScreen.main else {
+        guard let screen = DisplayGeometry.screen(containing: cursorPoint)
+            ?? DisplayGeometry.screen(containing: center)
+            ?? resolveScreen(for: shelf) else {
             return
         }
         let normalizedDragged = NSRect(
@@ -801,15 +859,23 @@ final class ShelfManager {
             existingFramesOnLeftEdge: occupied.left,
             existingFramesOnRightEdge: occupied.right
         )
-        showSnapPreview(edge: anchored.edge, screen: screen, centerY: anchored.frame.midY)
+        let clampedPreview = DisplayGeometry.clampShelfFrame(
+            anchored.frame,
+            toVisibleFrame: screen.visibleFrame,
+            margin: Constants.Shelf.edgeMargin
+        )
+        showSnapPreview(edge: anchored.edge, screen: screen, centerY: clampedPreview.midY)
     }
 
     private func handleShelfManualMoveEnded(_ shelf: ShelfInstance, movedFrame: NSRect) {
         shelf.isManuallyMoving = false
         hideSnapPreview()
 
+        let cursorPoint = NSEvent.mouseLocation
         let center = NSPoint(x: movedFrame.midX, y: movedFrame.midY)
-        guard let screen = ScreenGeometry.screen(containing: center) ?? shelf.dockedScreen ?? NSScreen.main else {
+        guard let screen = DisplayGeometry.screen(containing: cursorPoint)
+            ?? DisplayGeometry.screen(containing: center)
+            ?? resolveScreen(for: shelf) else {
             shelf.expandedFrame = movedFrame
             return
         }
@@ -823,23 +889,29 @@ final class ShelfManager {
         let occupied = occupiedFramesByEdge(on: screen, excluding: shelf.id)
         let anchored = ShelfLayoutSolver.anchoredFrameAfterDrag(
             draggedFrame: normalizedDragged,
-            cursorPoint: NSEvent.mouseLocation,
+            cursorPoint: cursorPoint,
             visibleFrame: screen.visibleFrame,
             existingFramesOnLeftEdge: occupied.left,
             existingFramesOnRightEdge: occupied.right
+        )
+        let clampedFrame = DisplayGeometry.clampShelfFrame(
+            anchored.frame,
+            toVisibleFrame: screen.visibleFrame,
+            margin: Constants.Shelf.edgeMargin
         )
 
         shelf.dockedScreen = screen
         shelf.dockedEdge = anchored.edge
         shelf.isDockedToEdge = true
-        shelf.expandedFrame = anchored.frame
+        shelf.expandedFrame = clampedFrame
         shelf.isAutoHidden = false
+        shelf.panel.ensureSpacesCollectionBehavior()
         lastEdgeUsed = anchored.edge
 
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = 0.22
             ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1.0, 0.30, 1.0)
-            shelf.panel.animator().setFrame(anchored.frame, display: true)
+            shelf.panel.animator().setFrame(clampedFrame, display: true)
             shelf.panel.animator().alphaValue = 1.0
         }
 
@@ -1074,7 +1146,7 @@ final class ShelfManager {
         shelf.isAutoHidden = false
         shelf.visibilityGeneration &+= 1
 
-        let screen = shelf.dockedScreen ?? ScreenGeometry.screen(containing: NSEvent.mouseLocation) ?? NSScreen.main
+        let screen = resolveScreen(for: shelf) ?? DisplayGeometry.screen(containing: NSEvent.mouseLocation) ?? NSScreen.screens.first
         let size = NSSize(
             width: Constants.Shelf.width,
             height: Constants.Shelf.preferredHeight(forItemCount: shelf.store.items.count)
@@ -1148,7 +1220,7 @@ final class ShelfManager {
             return
         }
 
-        let screen = shelf.dockedScreen ?? ScreenGeometry.screen(containing: panel.frame.origin) ?? NSScreen.main
+        let screen = resolveScreen(for: shelf) ?? DisplayGeometry.screen(containing: panel.frame.origin) ?? NSScreen.screens.first
         let currentFrame = panel.frame
         let endFrame = screen.map { offscreenStartFrame(from: currentFrame, edge: shelf.dockedEdge, on: $0) } ?? currentFrame
 
@@ -1171,9 +1243,7 @@ final class ShelfManager {
         let width = Constants.Shelf.width
         guard abs(oldExpanded.height - height) > 1.0 || abs(oldExpanded.width - width) > 1.0 else { return }
 
-        let screen = ScreenGeometry.screen(containing: NSPoint(x: oldExpanded.midX, y: oldExpanded.midY))
-            ?? shelf.dockedScreen
-            ?? NSScreen.main
+        let screen = resolveScreen(for: shelf) ?? NSScreen.screens.first
 
         var newY = oldExpanded.maxY - height
         var newX = oldExpanded.origin.x
@@ -1203,7 +1273,17 @@ final class ShelfManager {
             }
         }
 
-        let newExpanded = NSRect(x: newX, y: newY, width: width, height: height)
+        let rawExpanded = NSRect(x: newX, y: newY, width: width, height: height)
+        let newExpanded: NSRect
+        if let screen {
+            newExpanded = DisplayGeometry.clampShelfFrame(
+                rawExpanded,
+                toVisibleFrame: screen.visibleFrame,
+                margin: Constants.Shelf.edgeMargin
+            )
+        } else {
+            newExpanded = rawExpanded
+        }
         shelf.expandedFrame = newExpanded
 
         let targetFrame: NSRect
@@ -1285,18 +1365,25 @@ final class ShelfManager {
             .filter { $0.id != excludedID && $0.isVisible && $0.dockedEdge == edge && $0.dockedScreen == screen }
             .map { $0.expandedFrame }
 
-        return ShelfLayoutSolver.dockedFrame(
+        let rawFrame = ShelfLayoutSolver.dockedFrame(
             size: size,
             edge: edge,
             preferredCenterY: preferredCenterY,
             visibleFrame: screen.visibleFrame,
             existingFramesOnSameEdge: occupiedFrames
         )
+        return DisplayGeometry.clampShelfFrame(
+            rawFrame,
+            toVisibleFrame: screen.visibleFrame,
+            margin: Constants.Shelf.edgeMargin
+        )
     }
 
     private func offscreenStartFrame(from frame: NSRect, edge: ScreenEdge, on screen: NSScreen) -> NSRect {
         let thinWidth: CGFloat = 14
-        let x: CGFloat = (edge == .left) ? screen.frame.minX : (screen.frame.maxX - thinWidth)
-        return NSRect(x: x, y: frame.origin.y, width: thinWidth, height: frame.height)
+        let visible = screen.visibleFrame
+        let x: CGFloat = (edge == .left) ? visible.minX : (visible.maxX - thinWidth)
+        let raw = NSRect(x: x, y: frame.origin.y, width: thinWidth, height: frame.height)
+        return DisplayGeometry.clampShelfFrame(raw, toVisibleFrame: visible, margin: 0)
     }
 }

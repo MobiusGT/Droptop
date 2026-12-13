@@ -53,6 +53,29 @@ final class TriggerEngine {
         GlobalDragMonitor.shared.refreshEventTapIfNeeded()
     }
 
+    /// 1-click recovery trigger: resets the drag monitor / event tap cleanly and refreshes
+    /// per-display edge geometry across all connected screens.
+    func resetDragMonitor() {
+        edge.refreshDisplayGeometry()
+
+        guard isStarted else { return }
+        applySettings()
+
+        if edge.isEnabled || shake.isEnabled {
+            if GlobalDragMonitor.shared.isMonitoringActive {
+                GlobalDragMonitor.shared.reset(reason: "manual")
+            } else {
+                GlobalDragMonitor.shared.start()
+            }
+        } else {
+            GlobalDragMonitor.shared.stop()
+        }
+
+        if Permissions.isAccessibilityGranted {
+            hotkey.refreshPermissionIfNeeded()
+        }
+    }
+
     private func applySettings() {
         let settings = AppSettings.shared
         edge.isEnabled = settings.edgeEnabled
@@ -85,6 +108,13 @@ final class TriggerEngine {
                     self.edge.cancelActiveEdgeSession()
                 }
                 self.syncDragMonitorState(edgeEnabled: enabled, shakeEnabled: self.shake.isEnabled)
+            }
+            .store(in: &cancellables)
+
+        settings.$allowInnerDisplayEdges
+            .dropFirst()
+            .sink { [weak self] _ in
+                self?.edge.refreshDisplayGeometry()
             }
             .store(in: &cancellables)
 

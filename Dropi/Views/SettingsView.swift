@@ -469,6 +469,12 @@ struct SettingsView: View {
             if settings.edgeEnabled {
                 settingsToggle("Left edge", icon: "arrow.left.to.line", isOn: $settings.leftEdgeEnabled)
                 settingsToggle("Right edge", icon: "arrow.right.to.line", isOn: $settings.rightEdgeEnabled)
+                settingsToggle(
+                    "Trigger on shared display edges",
+                    subtitle: "Pause briefly at inner edges between connected displays",
+                    icon: "rectangle.split.2x1",
+                    isOn: $settings.allowInnerDisplayEdges
+                )
                 settingsToggle("Edge glow indicator", icon: "sparkles", isOn: $settings.showEdgeIndicators)
 
                 VStack(alignment: .leading, spacing: 7) {

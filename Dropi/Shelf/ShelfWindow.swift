@@ -3,6 +3,14 @@ import Foundation
 import QuickLookUI
 
 final class ShelfWindow: NSPanel {
+    /// Keeps floating shelf panels visible across all Spaces and over full-screen apps
+    /// while remaining freely draggable across connected displays.
+    static let shelfCollectionBehavior: NSWindow.CollectionBehavior = [
+        .canJoinAllSpaces,
+        .fullScreenAuxiliary,
+        .ignoresCycle
+    ]
+
     let shelfID: UUID
     let dropContainerView: ShelfDropContainerView
     var onManualMoveBegan: (() -> Void)?
@@ -41,7 +49,7 @@ final class ShelfWindow: NSPanel {
         becomesKeyOnlyIfNeeded = true
         hidesOnDeactivate = false
         isReleasedWhenClosed = false
-        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        collectionBehavior = Self.shelfCollectionBehavior
         isOpaque = false
         backgroundColor = .clear
         hasShadow = true
@@ -169,7 +177,14 @@ final class ShelfWindow: NSPanel {
         dropContainerView.addSubview(hostingView)
     }
 
+    func ensureSpacesCollectionBehavior() {
+        if collectionBehavior != Self.shelfCollectionBehavior {
+            collectionBehavior = Self.shelfCollectionBehavior
+        }
+    }
+
     func prepareForShow() {
+        ensureSpacesCollectionBehavior()
         ignoresMouseEvents = false
         dropContainerView.registerAllDraggedTypes()
     }
