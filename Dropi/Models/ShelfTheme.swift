@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-enum AutoHideTabStyle: String, CaseIterable, Identifiable, Sendable {
+nonisolated enum AutoHideTabStyle: String, CaseIterable, Identifiable, Sendable {
     case fileIcons
     case shelfNumber
     case minimalColor

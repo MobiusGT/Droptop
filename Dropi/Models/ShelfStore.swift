@@ -23,6 +23,7 @@ final class ShelfStore: ObservableObject, Identifiable {
     @Published var items: [ShelfItem] = []
     @Published var selectedIDs: Set<UUID> = []
     @Published var assignedRandomTheme: ShelfTheme?
+    @Published var isPinned: Bool = false
 
     private var anchorSelectionID: UUID?
     private var metadataTasks: [UUID: (token: UUID, task: Task<Void, Never>)] = [:]
@@ -224,12 +225,14 @@ final class ShelfStore: ObservableObject, Identifiable {
         shelfNumber: Int,
         colorVariation: ShelfColorVariation = .identity,
         assignedRandomTheme: ShelfTheme? = nil,
+        isPinned: Bool = false,
         stagingRoot: URL = ShelfStore.rootStagingDirectory
     ) {
         self.id = id
         self.shelfNumber = shelfNumber
         self.colorVariation = (shelfNumber == 1) ? .identity : colorVariation
         self.assignedRandomTheme = assignedRandomTheme
+        self.isPinned = isPinned
         self.stagingRoot = stagingRoot
         let dir = stagingRoot.appendingPathComponent(id.uuidString, isDirectory: true)
         self.stagingDirectory = dir
@@ -267,6 +270,22 @@ final class ShelfStore: ObservableObject, Identifiable {
 
     var hasPartialSelection: Bool {
         !selectedIDs.isEmpty && selectedIDs.count < items.count
+    }
+
+    func togglePinned() {
+        isPinned.toggle()
+    }
+
+    func autoCloseDecision(
+        autoCloseWhenEmptyEnabled: Bool,
+        isTemporaryForDrag: Bool
+    ) -> ShelfAutoCloseDecision {
+        ShelfAutoCloseStateMachine.evaluate(
+            itemCount: items.count,
+            isPinned: isPinned,
+            autoCloseWhenEmptyEnabled: autoCloseWhenEmptyEnabled,
+            isTemporaryForDrag: isTemporaryForDrag
+        )
     }
 
     // MARK: - Item Management

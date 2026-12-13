@@ -380,7 +380,13 @@ final class ShelfManager {
     func hideAllShelves() {
         FilenameTooltipController.shared.hide()
         for shelf in shelves {
-            hideShelfAnimated(shelf, removeAfterHide: shelf.store.items.isEmpty)
+            let shouldRemove = ShelfAutoCloseStateMachine.evaluate(
+                itemCount: shelf.store.items.count,
+                isPinned: shelf.store.isPinned,
+                autoCloseWhenEmptyEnabled: true,
+                isTemporaryForDrag: false
+            ) == .dismissShelf
+            hideShelfAnimated(shelf, removeAfterHide: shouldRemove)
         }
     }
 
@@ -1095,8 +1101,37 @@ final class ShelfManager {
                         remainingItems: items
                     )
                 }
-                if items.isEmpty && AppSettings.shared.autoHideWhenEmpty && !shelf.openedTemporarilyForDrag {
+                let autoCloseDecision = ShelfAutoCloseStateMachine.evaluate(
+                    itemCount: items.count,
+                    isPinned: shelf.store.isPinned,
+                    autoCloseWhenEmptyEnabled: AppSettings.shared.autoHideWhenEmpty,
+                    isTemporaryForDrag: shelf.openedTemporarilyForDrag
+                )
+                if autoCloseDecision == .dismissShelf {
                     self.closeShelf(id: shelf.id)
+                }
+            }
+            .store(in: &shelf.cancellables)
+
+        // Combine `@Published` emits in `willSet`, so pass the emitted `isPinned` directly.
+        store.$isPinned
+            .dropFirst()
+            .sink { [weak self, weak shelf] isPinned in
+                guard let self, let shelf else { return }
+                if isPinned {
+                    shelf.pendingDropGraceTask?.cancel()
+                    shelf.pendingDropGraceTask = nil
+                    shelf.openedTemporarilyForDrag = false
+                } else {
+                    let decision = ShelfAutoCloseStateMachine.evaluate(
+                        itemCount: shelf.store.items.count,
+                        isPinned: false,
+                        autoCloseWhenEmptyEnabled: AppSettings.shared.autoHideWhenEmpty,
+                        isTemporaryForDrag: shelf.openedTemporarilyForDrag
+                    )
+                    if decision == .dismissShelf {
+                        self.closeShelf(id: shelf.id)
+                    }
                 }
             }
             .store(in: &shelf.cancellables)
@@ -1340,7 +1375,13 @@ final class ShelfManager {
                 guard let self, let shelf else { return }
                 shelf.pendingDropGraceTask = nil
                 guard shelf.openedTemporarilyForDrag else { return }
-                if shelf.store.items.isEmpty && !shelf.isDropTargeted {
+                let shouldDismiss = !shelf.isDropTargeted && ShelfAutoCloseStateMachine.evaluate(
+                    itemCount: shelf.store.items.count,
+                    isPinned: shelf.store.isPinned,
+                    autoCloseWhenEmptyEnabled: true,
+                    isTemporaryForDrag: false
+                ) == .dismissShelf
+                if shouldDismiss {
                     self.hideShelfAnimated(shelf, removeAfterHide: true)
                 } else {
                     shelf.openedTemporarilyForDrag = false

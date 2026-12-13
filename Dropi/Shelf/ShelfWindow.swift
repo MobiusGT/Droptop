@@ -2,7 +2,7 @@ import AppKit
 import Foundation
 import QuickLookUI
 
-final class ShelfWindow: NSPanel {
+final class ShelfWindow: NSPanel, QLPreviewPanelDataSource, QLPreviewPanelDelegate {
     /// Keeps floating shelf panels visible across all Spaces and over full-screen apps
     /// while remaining freely draggable across connected displays.
     static let shelfCollectionBehavior: NSWindow.CollectionBehavior = [
@@ -139,8 +139,12 @@ final class ShelfWindow: NSPanel {
             }
             return
 
-        case 125, 126: // Down / Up arrows
-            onNavigateSelection?(event.keyCode == 125 ? 1 : -1)
+        case 123, 126: // Left / Up arrows
+            onNavigateSelection?(-1)
+            return
+
+        case 124, 125: // Right / Down arrows
+            onNavigateSelection?(1)
             return
 
         default:
@@ -160,6 +164,54 @@ final class ShelfWindow: NSPanel {
 
     override func endPreviewPanelControl(_ panel: QLPreviewPanel!) {
         ShelfQuickLookController.shared.endPreviewPanelControl(panel)
+    }
+
+    // MARK: - QLPreviewPanelDataSource & QLPreviewPanelDelegate
+
+    func numberOfPreviewItems(in panel: QLPreviewPanel!) -> Int {
+        ShelfQuickLookController.shared.numberOfPreviewItems(in: panel)
+    }
+
+    func previewPanel(_ panel: QLPreviewPanel!, previewItemAt index: Int) -> (any QLPreviewItem)! {
+        guard index >= 0, index < numberOfPreviewItems(in: panel) else { return nil }
+        return ShelfQuickLookController.shared.previewPanel(panel, previewItemAt: index)
+    }
+
+    func previewPanel(_ panel: QLPreviewPanel!, handle event: NSEvent!) -> Bool {
+        if let event, event.type == .keyDown {
+            let relevant: NSEvent.ModifierFlags = [.command, .shift, .option, .control]
+            if event.modifierFlags.intersection(relevant).isEmpty,
+               event.keyCode == 123 || event.keyCode == 124 {
+                let mappedKeyCode: UInt16 = (event.keyCode == 124) ? 125 : 126
+                if let synthetic = NSEvent.keyEvent(
+                    with: .keyDown,
+                    location: event.locationInWindow,
+                    modifierFlags: [],
+                    timestamp: event.timestamp,
+                    windowNumber: event.windowNumber,
+                    context: nil,
+                    characters: "",
+                    charactersIgnoringModifiers: "",
+                    isARepeat: event.isARepeat,
+                    keyCode: mappedKeyCode
+                ) {
+                    return ShelfQuickLookController.shared.previewPanel(panel, handle: synthetic)
+                }
+            }
+        }
+        return ShelfQuickLookController.shared.previewPanel(panel, handle: event)
+    }
+
+    func previewPanel(_ panel: QLPreviewPanel!, sourceFrameOnScreenFor item: (any QLPreviewItem)!) -> NSRect {
+        ShelfQuickLookController.shared.previewPanel(panel, sourceFrameOnScreenFor: item)
+    }
+
+    func previewPanel(
+        _ panel: QLPreviewPanel!,
+        transitionImageFor item: (any QLPreviewItem)!,
+        contentRect: UnsafeMutablePointer<NSRect>!
+    ) -> Any! {
+        ShelfQuickLookController.shared.previewPanel(panel, transitionImageFor: item, contentRect: contentRect)
     }
 
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {

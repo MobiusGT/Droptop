@@ -180,7 +180,7 @@ final class AppSettings: ObservableObject {
 
     /// Pure resolution helper migrating legacy `"standard"` / `"Standard"` values, legacy
     /// `prettyAutoHideTab == false`, or unknown strings to `AutoHideTabStyle.defaultStyle` (`.minimalColor`).
-    static func resolveAutoHideTabStyle(in defaults: UserDefaults) -> AutoHideTabStyle {
+    nonisolated static func resolveAutoHideTabStyle(in defaults: UserDefaults) -> AutoHideTabStyle {
         if let legacyPretty = defaults.object(forKey: Keys.prettyAutoHideTab) as? Bool,
            !legacyPretty {
             return AutoHideTabStyle.defaultStyle
@@ -250,8 +250,8 @@ final class AppSettings: ObservableObject {
         static let autoHideWhenEmpty = "autoHideWhenEmpty"
         static let showCopyButtonInShelf = "showCopyButtonInShelf"
         static let autoHideEnabled = "peekWhenUnfocused"
-        static let prettyAutoHideTab = "prettyAutoHideTab"
-        static let autoHideTabStyle = "autoHideTabStyle"
+        nonisolated static let prettyAutoHideTab = "prettyAutoHideTab"
+        nonisolated static let autoHideTabStyle = "autoHideTabStyle"
         static let shelfTheme = "shelfTheme"
         static let colorVariationLevel = "colorVariationLevel"
         static let legacyVaryColors = "varyAdditionalShelfColors"

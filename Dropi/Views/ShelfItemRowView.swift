@@ -305,7 +305,7 @@ struct ShelfItemRowView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
             .overlay(
-                ShelfDragSource(
+                ShelfInteractiveDragSource(
                     shelfID: shelfID,
                     resolveDragItems: resolveDragItems,
                     contextMenuItem: item,

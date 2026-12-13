@@ -200,6 +200,31 @@ struct ShelfContentView: View {
             .contentShape(Rectangle())
             .overlay(WindowDragGesture())
             .help("Drag up/down to reposition, or past the center of the screen to switch sides")
+
+            Button {
+                store.togglePinned()
+            } label: {
+                Image(systemName: store.isPinned ? "pin.fill" : "pin")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(store.isPinned ? palette.accentColor : palette.secondaryTextColor)
+                    .rotationEffect(.degrees(store.isPinned ? 0 : 45))
+                    .frame(width: 22, height: 22)
+                    .background(
+                        store.isPinned
+                            ? palette.accentColor.opacity(palette.isLightTheme ? 0.16 : 0.22)
+                            : palette.controlFill,
+                        in: Circle()
+                    )
+                    .hoverDarken(in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(store.isPinned ? "Unpin shelf" : "Pin shelf")
+            .accessibilityValue(store.isPinned ? "Pinned" : "Unpinned")
+            .help(
+                store.isPinned
+                    ? "Pinned — stays open when empty (click to unpin)"
+                    : "Pin shelf to keep it open when empty"
+            )
         }
         .padding(.horizontal, Constants.Shelf.padding)
         .padding(.vertical, 7)
@@ -320,6 +345,7 @@ struct ShelfContentView: View {
                         },
                         onSelectAll: {
                             store.selectAll()
+                            onSelectionInteraction()
                         },
                         onCopySelection: {
                             store.copySelectionOrAllToClipboard()
@@ -351,6 +377,7 @@ struct ShelfContentView: View {
                     title: "Drag \(store.selectedIDs.count) Selected",
                     symbol: "hand.draw.fill",
                     isProminent: true,
+                    helpText: "Drag selected items out together · Hold ⌥ Option to copy",
                     resolveItems: { store.selectedItems }
                 )
 
@@ -359,6 +386,7 @@ struct ShelfContentView: View {
                     title: "All (\(store.items.count))",
                     symbol: "square.stack.3d.up.fill",
                     isProminent: false,
+                    helpText: "Drag all \(store.items.count) items as a stack · Hold ⌥ Option to copy",
                     resolveItems: { store.items }
                 )
                 .frame(width: 82)
@@ -369,6 +397,9 @@ struct ShelfContentView: View {
                     title: count == 1 ? "Drag Item" : "Drag All (\(count))",
                     symbol: count == 1 ? "hand.draw.fill" : "square.stack.3d.up.fill",
                     isProminent: true,
+                    helpText: count == 1
+                        ? "Drag item out · Hold ⌥ Option to copy"
+                        : "Drag all \(count) items out as a stack · Hold ⌥ Option to copy",
                     resolveItems: { store.items }
                 )
             }
@@ -382,6 +413,7 @@ struct ShelfContentView: View {
         title: String,
         symbol: String,
         isProminent: Bool,
+        helpText: String,
         resolveItems: @escaping () -> [ShelfItem]
     ) -> some View {
         ShelfDragPillView(
@@ -390,6 +422,7 @@ struct ShelfContentView: View {
             title: title,
             symbol: symbol,
             isProminent: isProminent,
+            helpText: helpText,
             resolveItems: resolveItems
         )
     }
@@ -401,6 +434,7 @@ private struct ShelfDragPillView: View {
     let title: String
     let symbol: String
     let isProminent: Bool
+    let helpText: String
     let resolveItems: () -> [ShelfItem]
 
     @Environment(\.colorScheme) private var colorScheme
@@ -430,7 +464,7 @@ private struct ShelfDragPillView: View {
                 .allowsHitTesting(false)
         )
         .overlay(
-            ShelfDragSource(
+            ShelfInteractiveDragSource(
                 shelfID: store.id,
                 resolveDragItems: resolveItems,
                 contextMenuItem: nil,
@@ -452,6 +486,7 @@ private struct ShelfDragPillView: View {
             )
         )
         .clipShape(shape)
+        .help(helpText)
         .animation(.easeOut(duration: 0.10), value: isHovered)
     }
 }

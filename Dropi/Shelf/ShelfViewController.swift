@@ -1,8 +1,9 @@
 import AppKit
+import QuickLookUI
 import SwiftUI
 
 @MainActor
-final class ShelfViewController: NSHostingController<ShelfContentView> {
+final class ShelfViewController: NSHostingController<ShelfContentView>, QLPreviewPanelDataSource, QLPreviewPanelDelegate {
     init(
         store: ShelfStore,
         dropHighlight: ShelfDropHighlightState,
@@ -38,5 +39,67 @@ final class ShelfViewController: NSHostingController<ShelfContentView> {
         }
         view.wantsLayer = true
         view.layer?.backgroundColor = NSColor.clear.cgColor
+    }
+
+    // MARK: - QLPreviewPanelController
+
+    override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel!) -> Bool {
+        ShelfQuickLookController.shared.acceptsPreviewPanelControl(panel)
+    }
+
+    override func beginPreviewPanelControl(_ panel: QLPreviewPanel!) {
+        ShelfQuickLookController.shared.beginPreviewPanelControl(panel)
+    }
+
+    override func endPreviewPanelControl(_ panel: QLPreviewPanel!) {
+        ShelfQuickLookController.shared.endPreviewPanelControl(panel)
+    }
+
+    // MARK: - QLPreviewPanelDataSource & QLPreviewPanelDelegate
+
+    func numberOfPreviewItems(in panel: QLPreviewPanel!) -> Int {
+        ShelfQuickLookController.shared.numberOfPreviewItems(in: panel)
+    }
+
+    func previewPanel(_ panel: QLPreviewPanel!, previewItemAt index: Int) -> (any QLPreviewItem)! {
+        guard index >= 0, index < numberOfPreviewItems(in: panel) else { return nil }
+        return ShelfQuickLookController.shared.previewPanel(panel, previewItemAt: index)
+    }
+
+    func previewPanel(_ panel: QLPreviewPanel!, handle event: NSEvent!) -> Bool {
+        if let event, event.type == .keyDown {
+            let relevant: NSEvent.ModifierFlags = [.command, .shift, .option, .control]
+            if event.modifierFlags.intersection(relevant).isEmpty,
+               event.keyCode == 123 || event.keyCode == 124 {
+                let mappedKeyCode: UInt16 = (event.keyCode == 124) ? 125 : 126
+                if let synthetic = NSEvent.keyEvent(
+                    with: .keyDown,
+                    location: event.locationInWindow,
+                    modifierFlags: [],
+                    timestamp: event.timestamp,
+                    windowNumber: event.windowNumber,
+                    context: nil,
+                    characters: "",
+                    charactersIgnoringModifiers: "",
+                    isARepeat: event.isARepeat,
+                    keyCode: mappedKeyCode
+                ) {
+                    return ShelfQuickLookController.shared.previewPanel(panel, handle: synthetic)
+                }
+            }
+        }
+        return ShelfQuickLookController.shared.previewPanel(panel, handle: event)
+    }
+
+    func previewPanel(_ panel: QLPreviewPanel!, sourceFrameOnScreenFor item: (any QLPreviewItem)!) -> NSRect {
+        ShelfQuickLookController.shared.previewPanel(panel, sourceFrameOnScreenFor: item)
+    }
+
+    func previewPanel(
+        _ panel: QLPreviewPanel!,
+        transitionImageFor item: (any QLPreviewItem)!,
+        contentRect: UnsafeMutablePointer<NSRect>!
+    ) -> Any! {
+        ShelfQuickLookController.shared.previewPanel(panel, transitionImageFor: item, contentRect: contentRect)
     }
 }
