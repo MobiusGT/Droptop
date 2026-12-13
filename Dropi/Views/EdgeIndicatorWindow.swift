@@ -10,6 +10,7 @@ final class EdgeIndicatorWindow: NSPanel {
     private let verticalHysteresis: CGFloat = 4.0
 
     private var appliedTheme: ShelfTheme?
+    private var appliedReduceTransparency: Bool?
     private var visibilityGeneration: UInt64 = 0
     private var isFadingIn = false
     private var lastAppliedOrigin: NSPoint?
@@ -78,17 +79,23 @@ final class EdgeIndicatorWindow: NSPanel {
 
     func refreshThemeColorIfNeeded() {
         let currentTheme = AppSettings.shared.shelfTheme
-        guard appliedTheme != currentTheme || currentTheme == .systemGlass else { return }
+        let reduceTransparency = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+        guard appliedTheme != currentTheme
+            || appliedReduceTransparency != reduceTransparency
+            || currentTheme == .systemGlass else { return }
         appliedTheme = currentTheme
+        appliedReduceTransparency = reduceTransparency
 
         let themeAccent = currentTheme.nsAccentColor
-        let accent = themeAccent.withAlphaComponent(0.90).cgColor
+        let accent = themeAccent.withAlphaComponent(reduceTransparency ? 1.0 : 0.90).cgColor
         let transparent = NSColor.clear.cgColor
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         glowLayer.colors = [transparent, accent, accent, transparent]
         glowLayer.shadowColor = themeAccent.cgColor
+        glowLayer.shadowRadius = reduceTransparency ? 0 : 18
+        glowLayer.shadowOpacity = reduceTransparency ? 0 : 0.95
         CATransaction.commit()
     }
 
@@ -141,8 +148,23 @@ final class EdgeIndicatorWindow: NSPanel {
         }
 
         orderFrontRegardless()
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+
+        if !reduceMotion {
+            let scaleSpring = CASpringAnimation(perceptualDuration: 0.24, bounce: 0.0)
+            scaleSpring.keyPath = "transform.scale.y"
+            scaleSpring.fromValue = 0.72
+            scaleSpring.toValue = 1.0
+            scaleSpring.duration = scaleSpring.settlingDuration
+            glowLayer.transform = CATransform3DIdentity
+            glowLayer.add(scaleSpring, forKey: "edgeRevealSpring")
+        } else {
+            glowLayer.removeAnimation(forKey: "edgeRevealSpring")
+            glowLayer.transform = CATransform3DIdentity
+        }
+
         NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = 0.16
+            ctx.duration = reduceMotion ? 0.12 : 0.18
             ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
             animator().alphaValue = targetAlpha
         }, completionHandler: { [weak self] in
@@ -165,9 +187,10 @@ final class EdgeIndicatorWindow: NSPanel {
             return
         }
 
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = 0.12
-            ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            ctx.duration = reduceMotion ? 0.10 : 0.14
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
             animator().alphaValue = 0
         }, completionHandler: { [weak self] in
             MainActor.assumeIsolated {

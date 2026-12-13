@@ -126,6 +126,22 @@ struct ResolvedShelfPalette {
     let preferredColorScheme: ColorScheme?
     let nsAppearance: NSAppearance?
     let backgroundTint: Color
+    /// Harmonized tint color for AppKit `NSGlassEffectView.tintColor`.
+    /// `nil` on untinted System Glass so macOS 27 Liquid Glass adapts purely to the backdrop.
+    let nsGlassTintColor: NSColor?
+    /// Base opaque surface color for AppKit Reduce Transparency fallback.
+    let nsOpaqueFallbackColor: NSColor
+    /// Optional subtle accent tint blended into `nsOpaqueFallbackColor` on System Glass
+    /// when multi-shelf `ColorVariationLevel` is enabled.
+    let nsOpaqueVariationTint: NSColor?
+    /// Blend fraction (0...1) for `nsOpaqueVariationTint` when Reduce Transparency is active.
+    let opaqueVariationFraction: CGFloat
+    /// SwiftUI opaque surface color for Reduce Transparency fallback controls and chrome.
+    let opaqueFallbackColor: Color
+    /// Subtle tint for neutral SwiftUI `.glassEffect` controls harmonized with themed shelves.
+    let controlGlassTint: Color?
+    /// Semantic accent tint for prominent interactive SwiftUI `.glassEffect` controls.
+    let prominentGlassTint: Color
     let primaryTextColor: Color
     let secondaryTextColor: Color
     let tertiaryTextColor: Color
@@ -690,6 +706,10 @@ enum ShelfTheme: String, CaseIterable, Identifiable, Sendable {
 
         guard let spec else {
             let glassTint: Color
+            let nsGlassTint: NSColor?
+            let opaqueVariationTint: NSColor?
+            let opaqueVariationFraction: CGFloat
+            let controlGlassTint: Color?
             let accentNS: NSColor
             if scale > 0 {
                 let baseAcc = NSColor.controlAccentColor.usingColorSpace(.sRGB) ?? NSColor(red: 0.2, green: 0.5, blue: 0.95, alpha: 1.0)
@@ -704,20 +724,36 @@ enum ShelfTheme: String, CaseIterable, Identifiable, Sendable {
                 accentNS = shiftedAcc
                 let washOpacity: CGFloat = min(0.38, 0.12 * scale + 0.02)
                 glassTint = Color(nsColor: shiftedAcc).opacity(washOpacity)
+                nsGlassTint = shiftedAcc.withAlphaComponent(min(0.30, 0.09 * scale + 0.04))
+                opaqueVariationTint = shiftedAcc
+                opaqueVariationFraction = min(0.24, 0.07 * scale + 0.03)
+                controlGlassTint = Color(nsColor: shiftedAcc).opacity(min(0.20, 0.06 * scale + 0.02))
             } else {
                 accentNS = .controlAccentColor
                 glassTint = .clear
+                nsGlassTint = nil
+                opaqueVariationTint = nil
+                opaqueVariationFraction = 0.0
+                controlGlassTint = nil
             }
+            let accentSwiftUI = scale == 0 ? Color.accentColor : Color(nsColor: accentNS)
             return ResolvedShelfPalette(
                 isSystemGlass: true,
                 isLightTheme: self == .randomLight,
                 preferredColorScheme: self.preferredColorScheme,
                 nsAppearance: self.nsAppearance,
                 backgroundTint: glassTint,
+                nsGlassTintColor: nsGlassTint,
+                nsOpaqueFallbackColor: .windowBackgroundColor,
+                nsOpaqueVariationTint: opaqueVariationTint,
+                opaqueVariationFraction: opaqueVariationFraction,
+                opaqueFallbackColor: Color(nsColor: .windowBackgroundColor),
+                controlGlassTint: controlGlassTint,
+                prominentGlassTint: accentSwiftUI.opacity(0.86),
                 primaryTextColor: .primary,
                 secondaryTextColor: .secondary,
                 tertiaryTextColor: Color.secondary.opacity(0.75),
-                accentColor: scale == 0 ? Color.accentColor : Color(nsColor: accentNS),
+                accentColor: accentSwiftUI,
                 accentForegroundColor: .white,
                 nsAccentColor: accentNS,
                 borderColor: Color.primary.opacity(0.16),
@@ -784,6 +820,12 @@ enum ShelfTheme: String, CaseIterable, Identifiable, Sendable {
             : Color(red: 0.74, green: 0.78, blue: 0.85)
         let accentSwiftUI = Color(nsColor: finalAccNS)
         let border = accentSwiftUI.opacity(spec.isLight ? 0.25 : 0.34)
+        let glassTintAlpha: CGFloat = spec.isLight
+            ? min(0.74, max(0.60, spec.bgAlpha - 0.19))
+            : min(0.74, max(0.60, spec.bgAlpha - 0.16))
+        let nsGlassTint = finalBgNS.withAlphaComponent(glassTintAlpha)
+        let opaqueSurfaceNS = finalBgNS.withAlphaComponent(1.0)
+        let controlGlassTint = Color(nsColor: finalBgNS).opacity(spec.isLight ? 0.32 : 0.36)
 
         return ResolvedShelfPalette(
             isSystemGlass: false,
@@ -791,6 +833,13 @@ enum ShelfTheme: String, CaseIterable, Identifiable, Sendable {
             preferredColorScheme: spec.isLight ? .light : .dark,
             nsAppearance: spec.isLight ? NSAppearance(named: .aqua) : NSAppearance(named: .darkAqua),
             backgroundTint: Color(nsColor: finalBgNS).opacity(spec.bgAlpha),
+            nsGlassTintColor: nsGlassTint,
+            nsOpaqueFallbackColor: opaqueSurfaceNS,
+            nsOpaqueVariationTint: nil,
+            opaqueVariationFraction: 0.0,
+            opaqueFallbackColor: Color(nsColor: opaqueSurfaceNS),
+            controlGlassTint: controlGlassTint,
+            prominentGlassTint: accentSwiftUI.opacity(0.86),
             primaryTextColor: primaryText,
             secondaryTextColor: secondaryText,
             tertiaryTextColor: secondaryText.opacity(spec.isLight ? 0.80 : 0.74),

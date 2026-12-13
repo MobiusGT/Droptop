@@ -248,14 +248,15 @@ final class ShelfManager {
             } else {
                 let needsRestore = hovered.panel.frame != hovered.expandedFrame || hovered.panel.alphaValue < 0.99
                 if needsRestore {
-                    NSAnimationContext.runAnimationGroup { ctx in
-                        ctx.duration = 0.16
-                        ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1.0, 0.30, 1.0)
-                        hovered.panel.animator().setFrame(hovered.expandedFrame, display: true)
-                        hovered.panel.animator().alphaValue = 1.0
-                    }
+                    hovered.panel.animatePanelFrame(
+                        to: hovered.expandedFrame,
+                        alpha: 1.0,
+                        perceptualDuration: 0.28,
+                        bounce: 0.0
+                    )
+                } else {
+                    hovered.panel.alphaValue = 1.0
                 }
-                hovered.panel.alphaValue = 1.0
                 updateAutoHideWatchdog()
             }
             return
@@ -282,11 +283,11 @@ final class ShelfManager {
                 excluding: emptyShelf.id
             )
             emptyShelf.expandedFrame = target
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.22
-                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1.0, 0.30, 1.0)
-                emptyShelf.panel.animator().setFrame(target, display: true)
-            }
+            emptyShelf.panel.animatePanelFrame(
+                to: target,
+                perceptualDuration: 0.32,
+                bounce: 0.0
+            )
             return
         }
 
@@ -534,14 +535,15 @@ final class ShelfManager {
                 revealShelfFromAutoHide(shelf)
             } else {
                 if shelf.panel.frame != shelf.expandedFrame || shelf.panel.alphaValue < 0.99 {
-                    NSAnimationContext.runAnimationGroup { ctx in
-                        ctx.duration = 0.16
-                        ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1.0, 0.30, 1.0)
-                        shelf.panel.animator().setFrame(shelf.expandedFrame, display: true)
-                        shelf.panel.animator().alphaValue = 1.0
-                    }
+                    shelf.panel.animatePanelFrame(
+                        to: shelf.expandedFrame,
+                        alpha: 1.0,
+                        perceptualDuration: 0.28,
+                        bounce: 0.0
+                    )
+                } else {
+                    shelf.panel.alphaValue = 1.0
                 }
-                shelf.panel.alphaValue = 1.0
             }
             scheduleAutoHideIfEligible(shelf, delay: Constants.Shelf.postDropPeekGrace)
         } else {
@@ -782,12 +784,11 @@ final class ShelfManager {
                 screenFrame: screen.frame,
                 visibleWidth: visibleWidth
             )
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.22
-                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1.0, 0.30, 1.0)
-                ctx.allowsImplicitAnimation = true
-                shelf.panel.animator().setFrame(updatedFrame, display: true)
-            }
+            shelf.panel.animatePanelFrame(
+                to: updatedFrame,
+                perceptualDuration: 0.30,
+                bounce: 0.0
+            )
         }
     }
 
@@ -844,15 +845,14 @@ final class ShelfManager {
         shelf.isAutoHidden = false
 
         let targetFrame = shelf.expandedFrame
-        // Silky cubic-bezier deceleration curve so the shelf visibly "grows" smoothly out
-        // of the unhidden edge tab into its full width.
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.28
-            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1.0, 0.30, 1.0)
-            ctx.allowsImplicitAnimation = true
-            shelf.panel.animator().setFrame(targetFrame, display: true)
-            shelf.panel.animator().alphaValue = 1.0
-        }
+        // Native critically damped spring so the shelf blooms smoothly out of the edge tab
+        // into its full width with zero overshoot beyond `screen.frame`.
+        shelf.panel.animatePanelFrame(
+            to: targetFrame,
+            alpha: 1.0,
+            perceptualDuration: 0.34,
+            bounce: 0.0
+        )
         updateAutoHideWatchdog()
     }
 
@@ -926,13 +926,13 @@ final class ShelfManager {
         )
 
         shelf.isAutoHidden = true
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.25
-            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.40, 0.0, 0.20, 1.0)
-            ctx.allowsImplicitAnimation = true
-            shelf.panel.animator().setFrame(targetHiddenFrame, display: true)
-            shelf.panel.animator().alphaValue = 0.96
-        }
+        // Keep resting `alphaValue = 1.0` so Liquid Glass refraction stays active on the Auto-Hide tab.
+        shelf.panel.animatePanelFrame(
+            to: targetHiddenFrame,
+            alpha: 1.0,
+            perceptualDuration: 0.32,
+            bounce: 0.0
+        )
         updateAutoHideWatchdog()
     }
 
@@ -1038,12 +1038,12 @@ final class ShelfManager {
         shelf.panel.ensureSpacesCollectionBehavior()
         lastEdgeUsed = anchored.edge
 
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.22
-            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1.0, 0.30, 1.0)
-            shelf.panel.animator().setFrame(clampedFrame, display: true)
-            shelf.panel.animator().alphaValue = 1.0
-        }
+        shelf.panel.animatePanelFrame(
+            to: clampedFrame,
+            alpha: 1.0,
+            perceptualDuration: 0.32,
+            bounce: 0.0
+        )
 
         let pointerInside = isPointInShelfOrEdgeGutter(NSEvent.mouseLocation, shelf: shelf)
         shelf.isHovered = pointerInside
@@ -1167,6 +1167,7 @@ final class ShelfManager {
         )
 
         panel.attachHostingView(vc.view)
+        vc.syncWindowSurfacePalette(animated: false)
 
         let shelf = ShelfInstance(
             store: store,
@@ -1293,16 +1294,18 @@ final class ShelfManager {
 
         shelf.visibilityGeneration &+= 1
         panel.prepareForShow()
-        panel.setFrame(startFrame, display: false)
+        let initialFrame = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? targetFrame : startFrame
+        panel.setFrame(initialFrame, display: false)
         panel.alphaValue = 0.0
         panel.orderFrontRegardless()
 
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.24
-            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1.0, 0.30, 1.0)
-            panel.animator().setFrame(targetFrame, display: true)
-            panel.animator().alphaValue = 1.0
-        }
+        panel.animatePanelFrame(
+            to: targetFrame,
+            alpha: 1.0,
+            perceptualDuration: 0.34,
+            bounce: 0.0,
+            crossfadeOnlyWhenReduceMotion: true
+        )
 
         if !temporaryForDrag && anchoredFrameOverride == nil {
             scheduleAutoHideIfEligible(shelf, delay: Constants.Shelf.postDropPeekGrace)
@@ -1336,17 +1339,19 @@ final class ShelfManager {
             )
             shelf.expandedFrame = targetFrame
             let startFrame = offscreenStartFrame(from: targetFrame, edge: shelf.dockedEdge, on: screen)
+            let initialFrame = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? targetFrame : startFrame
             shelf.panel.prepareForShow()
-            shelf.panel.setFrame(startFrame, display: false)
+            shelf.panel.setFrame(initialFrame, display: false)
             shelf.panel.alphaValue = 0.0
             shelf.panel.orderFrontRegardless()
 
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.24
-                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1.0, 0.30, 1.0)
-                shelf.panel.animator().setFrame(targetFrame, display: true)
-                shelf.panel.animator().alphaValue = 1.0
-            }
+            shelf.panel.animatePanelFrame(
+                to: targetFrame,
+                alpha: 1.0,
+                perceptualDuration: 0.34,
+                bounce: 0.0,
+                crossfadeOnlyWhenReduceMotion: true
+            )
         } else {
             shelf.panel.prepareForShow()
             shelf.panel.alphaValue = 1.0
@@ -1399,16 +1404,14 @@ final class ShelfManager {
         let currentFrame = panel.frame
         let endFrame = screen.map { offscreenStartFrame(from: currentFrame, edge: shelf.dockedEdge, on: $0) } ?? currentFrame
 
-        NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = 0.16
-            ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
-            panel.animator().setFrame(endFrame, display: true)
-            panel.animator().alphaValue = 0.0
-        }, completionHandler: {
-            MainActor.assumeIsolated {
-                finalize()
-            }
-        })
+        panel.animatePanelFrame(
+            to: endFrame,
+            alpha: 0.0,
+            perceptualDuration: 0.24,
+            bounce: 0.0,
+            crossfadeOnlyWhenReduceMotion: true,
+            completion: finalize
+        )
     }
 
     func resizeShelf(id: UUID, height: CGFloat) {
@@ -1473,11 +1476,11 @@ final class ShelfManager {
             targetFrame = newExpanded
         }
 
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.18
-            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1.0, 0.30, 1.0)
-            panel.animator().setFrame(targetFrame, display: true)
-        }
+        panel.animatePanelFrame(
+            to: targetFrame,
+            perceptualDuration: 0.30,
+            bounce: 0.0
+        )
     }
 
     // MARK: - Drop & Drag Lifecycle

@@ -1,6 +1,73 @@
 import AppKit
 import Foundation
+import QuartzCore
 import QuickLookUI
+
+/// Non-activating `NSGlassEffectView` host surface that preserves first-mouse interactivity
+/// across the entire floating shelf without interfering with drag-and-drop or context menus.
+private final class ShelfGlassSurfaceView: NSGlassEffectView {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        true
+    }
+}
+
+/// High-contrast opaque rounded backing displayed in place of `NSGlassEffectView`
+/// whenever macOS Reduce Transparency is enabled.
+private final class ShelfReducedTransparencySurfaceView: NSView {
+    private var palette: ResolvedShelfPalette?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.cornerRadius = Constants.Shelf.cornerRadius
+        layer?.cornerCurve = .continuous
+        layer?.masksToBounds = true
+        layer?.borderWidth = 1.0
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        true
+    }
+
+    func updatePalette(_ palette: ResolvedShelfPalette) {
+        self.palette = palette
+        refreshLayerColors()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refreshLayerColors()
+    }
+
+    private func refreshLayerColors() {
+        guard let palette else { return }
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let baseColor: NSColor
+            if let variationTint = palette.nsOpaqueVariationTint, palette.opaqueVariationFraction > 0 {
+                let srgbBase = palette.nsOpaqueFallbackColor.usingColorSpace(.sRGB)
+                    ?? NSColor(srgbRed: 0.14, green: 0.15, blue: 0.17, alpha: 1.0)
+                let srgbTint = variationTint.usingColorSpace(.sRGB) ?? variationTint
+                baseColor = srgbBase.blended(withFraction: palette.opaqueVariationFraction, of: srgbTint) ?? srgbBase
+            } else {
+                baseColor = palette.nsOpaqueFallbackColor
+            }
+
+            let borderNSColor: NSColor
+            if palette.isSystemGlass {
+                borderNSColor = NSColor.separatorColor
+            } else {
+                borderNSColor = palette.nsAccentColor.withAlphaComponent(palette.isLightTheme ? 0.34 : 0.42)
+            }
+
+            layer?.backgroundColor = baseColor.withAlphaComponent(1.0).cgColor
+            layer?.borderColor = borderNSColor.cgColor
+        }
+    }
+}
 
 final class ShelfWindow: NSPanel, QLPreviewPanelDataSource, QLPreviewPanelDelegate {
     /// Keeps floating shelf panels visible across all Spaces and over full-screen apps
@@ -13,6 +80,13 @@ final class ShelfWindow: NSPanel, QLPreviewPanelDataSource, QLPreviewPanelDelega
 
     let shelfID: UUID
     let dropContainerView: ShelfDropContainerView
+    let glassEffectView: NSGlassEffectView
+    private let reducedTransparencySurfaceView: ShelfReducedTransparencySurfaceView
+    private let hostedContentContainer: NSView
+    private weak var attachedHostingView: NSView?
+    private var surfacePalette: ResolvedShelfPalette
+    private var isUsingReducedTransparencyFallback: Bool = false
+
     var onManualMoveBegan: (() -> Void)?
     var onManualMoveUpdated: ((NSRect, NSPoint) -> Void)?
     var onManualMoveEnded: ((NSRect) -> Void)?
@@ -30,12 +104,36 @@ final class ShelfWindow: NSPanel, QLPreviewPanelDataSource, QLPreviewPanelDelega
         theme: ShelfTheme? = nil
     ) {
         self.shelfID = shelfID
+        let initialBounds = NSRect(origin: .zero, size: contentRect.size)
+        let resolvedTheme = theme ?? AppSettings.shared.shelfTheme
+        self.surfacePalette = resolvedTheme.palette()
         self.dropContainerView = ShelfDropContainerView(
             shelfID: shelfID,
             stagingDirectory: stagingDirectory,
             stagingRoot: stagingRoot,
-            frame: NSRect(origin: .zero, size: contentRect.size)
+            frame: initialBounds
         )
+        let glassView = ShelfGlassSurfaceView(frame: initialBounds)
+        glassView.autoresizingMask = [.width, .height]
+        glassView.cornerRadius = Constants.Shelf.cornerRadius
+        glassView.style = .regular
+        glassView.effectIsInteractive = false
+        glassView.tintColor = self.surfacePalette.nsGlassTintColor
+        self.glassEffectView = glassView
+
+        let fallbackView = ShelfReducedTransparencySurfaceView(frame: initialBounds)
+        fallbackView.autoresizingMask = [.width, .height]
+        fallbackView.updatePalette(self.surfacePalette)
+        self.reducedTransparencySurfaceView = fallbackView
+
+        let contentHost = NSView(frame: initialBounds)
+        contentHost.translatesAutoresizingMaskIntoConstraints = true
+        contentHost.autoresizingMask = [.width, .height]
+        contentHost.wantsLayer = true
+        contentHost.layer?.backgroundColor = NSColor.clear.cgColor
+        contentHost.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        contentHost.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        self.hostedContentContainer = contentHost
 
         super.init(
             contentRect: contentRect,
@@ -55,7 +153,7 @@ final class ShelfWindow: NSPanel, QLPreviewPanelDataSource, QLPreviewPanelDelega
         hasShadow = true
         isMovableByWindowBackground = false
         animationBehavior = .none
-        appearance = (theme ?? AppSettings.shared.shelfTheme).nsAppearance
+        appearance = resolvedTheme.nsAppearance
 
         // Explicitly allow shrinking down to a thin 14pt/26pt Auto-Hide strip
         // so the window frame ALWAYS stays 100% inside `screen.frame` (zero Spaces bleed!).
@@ -64,9 +162,22 @@ final class ShelfWindow: NSPanel, QLPreviewPanelDataSource, QLPreviewPanelDelega
 
         dropContainerView.autoresizingMask = [.width, .height]
         dropContainerView.wantsLayer = true
-        dropContainerView.layer?.cornerRadius = Constants.Shelf.cornerRadius
-        dropContainerView.layer?.masksToBounds = true
+        // Leave `masksToBounds = false` on `dropContainerView` so `NSGlassEffectView` renders
+        // its native macOS 27 outer specular rim and lensing without layer clipping.
+        dropContainerView.layer?.masksToBounds = false
+
+        dropContainerView.addSubview(glassEffectView)
+        dropContainerView.addSubview(reducedTransparencySurfaceView)
         contentView = dropContainerView
+
+        syncSurfacePresentationForAccessibility(force: true)
+
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self,
+            selector: #selector(handleAccessibilityDisplayOptionsDidChange(_:)),
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil
+        )
     }
 
     override var canBecomeKey: Bool {
@@ -219,14 +330,165 @@ final class ShelfWindow: NSPanel, QLPreviewPanelDataSource, QLPreviewPanelDelega
     }
 
     func attachHostingView(_ hostingView: NSView) {
+        attachedHostingView?.removeFromSuperview()
+        attachedHostingView = hostingView
         // Use classic autoresizing rather than Auto Layout constraints pinned to contentView
         // so NSHostingView can NEVER propagate a child minWidth constraint up to NSWindow.minSize.
         hostingView.translatesAutoresizingMaskIntoConstraints = true
-        hostingView.frame = dropContainerView.bounds
+        hostingView.frame = hostedContentContainer.bounds
         hostingView.autoresizingMask = [.width, .height]
         hostingView.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         hostingView.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        dropContainerView.addSubview(hostingView)
+        hostedContentContainer.addSubview(hostingView)
+        syncSurfacePresentationForAccessibility(force: true)
+    }
+
+    /// Synchronizes the `NSGlassEffectView` tint and Reduce Transparency opaque surface
+    /// with the shelf's resolved theme palette (including `ColorVariationLevel`).
+    func applySurfacePalette(_ palette: ResolvedShelfPalette, animated: Bool = false) {
+        surfacePalette = palette
+        reducedTransparencySurfaceView.updatePalette(palette)
+        glassEffectView.cornerRadius = Constants.Shelf.cornerRadius
+        glassEffectView.style = .regular
+
+        guard !isUsingReducedTransparencyFallback else {
+            glassEffectView.tintColor = palette.nsGlassTintColor
+            return
+        }
+
+        if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.22
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                glassEffectView.animator().tintColor = palette.nsGlassTintColor
+            }
+        } else {
+            glassEffectView.tintColor = palette.nsGlassTintColor
+        }
+    }
+
+    @objc private func handleAccessibilityDisplayOptionsDidChange(_ notification: Notification) {
+        syncSurfacePresentationForAccessibility(force: false)
+    }
+
+    /// Switches seamlessly between `NSGlassEffectView` (normal Liquid Glass) and a crisp
+    /// non-transparent rounded backing whenever macOS Reduce Transparency toggles.
+    func syncSurfacePresentationForAccessibility(force: Bool = false) {
+        let shouldReduceTransparency = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+        guard force || shouldReduceTransparency != isUsingReducedTransparencyFallback else { return }
+        isUsingReducedTransparencyFallback = shouldReduceTransparency
+
+        if shouldReduceTransparency {
+            if glassEffectView.contentView != nil {
+                glassEffectView.contentView = nil
+            }
+            glassEffectView.isHidden = true
+
+            reducedTransparencySurfaceView.updatePalette(surfacePalette)
+            reducedTransparencySurfaceView.isHidden = false
+            if hostedContentContainer.superview !== reducedTransparencySurfaceView {
+                hostedContentContainer.removeFromSuperview()
+                hostedContentContainer.frame = reducedTransparencySurfaceView.bounds
+                hostedContentContainer.autoresizingMask = [.width, .height]
+                reducedTransparencySurfaceView.addSubview(hostedContentContainer)
+            } else {
+                hostedContentContainer.frame = reducedTransparencySurfaceView.bounds
+            }
+        } else {
+            reducedTransparencySurfaceView.isHidden = true
+            glassEffectView.isHidden = false
+            glassEffectView.cornerRadius = Constants.Shelf.cornerRadius
+            glassEffectView.style = .regular
+            glassEffectView.tintColor = surfacePalette.nsGlassTintColor
+
+            if glassEffectView.contentView !== hostedContentContainer {
+                hostedContentContainer.removeFromSuperview()
+                hostedContentContainer.frame = glassEffectView.bounds
+                hostedContentContainer.autoresizingMask = [.width, .height]
+                glassEffectView.contentView = hostedContentContainer
+            } else {
+                hostedContentContainer.frame = glassEffectView.bounds
+            }
+        }
+
+        if let attachedHostingView {
+            attachedHostingView.frame = hostedContentContainer.bounds
+        }
+    }
+
+    /// Drives window frame and alpha transitions with native Apple spring physics
+    /// (`CASpringAnimation(perceptualDuration:bounce:)`) while respecting macOS Reduce Motion
+    /// by substituting short, zero-bounce crossfades or direct settles.
+    func animatePanelFrame(
+        to targetFrame: NSRect,
+        alpha targetAlpha: CGFloat? = nil,
+        perceptualDuration: TimeInterval = 0.32,
+        bounce: CGFloat = 0.0,
+        crossfadeOnlyWhenReduceMotion: Bool = false,
+        completion: (@MainActor () -> Void)? = nil
+    ) {
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+
+        if reduceMotion {
+            animations = [:]
+            if crossfadeOnlyWhenReduceMotion {
+                let isDismissing = (targetAlpha ?? alphaValue) < 0.01
+                if !isDismissing && frame != targetFrame {
+                    setFrame(targetFrame, display: true)
+                }
+                NSAnimationContext.runAnimationGroup({ ctx in
+                    ctx.duration = isDismissing ? 0.14 : 0.15
+                    ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                    if let targetAlpha {
+                        self.animator().alphaValue = targetAlpha
+                    }
+                }, completionHandler: {
+                    MainActor.assumeIsolated {
+                        completion?()
+                    }
+                })
+            } else {
+                NSAnimationContext.runAnimationGroup({ ctx in
+                    ctx.duration = 0.14
+                    ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                    ctx.allowsImplicitAnimation = true
+                    self.animator().setFrame(targetFrame, display: true)
+                    if let targetAlpha {
+                        self.animator().alphaValue = targetAlpha
+                    }
+                }, completionHandler: {
+                    MainActor.assumeIsolated {
+                        completion?()
+                    }
+                })
+            }
+            return
+        }
+
+        let frameSpring = CASpringAnimation(perceptualDuration: perceptualDuration, bounce: bounce)
+        frameSpring.duration = frameSpring.settlingDuration
+
+        let alphaAnimation = CABasicAnimation()
+        alphaAnimation.duration = min(perceptualDuration * 0.72, 0.22)
+        alphaAnimation.timingFunction = CAMediaTimingFunction(name: .easeOut)
+
+        animations = [
+            "frame": frameSpring,
+            "alphaValue": alphaAnimation
+        ]
+
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = frameSpring.settlingDuration
+            ctx.allowsImplicitAnimation = true
+            self.animator().setFrame(targetFrame, display: true)
+            if let targetAlpha {
+                self.animator().alphaValue = targetAlpha
+            }
+        }, completionHandler: {
+            MainActor.assumeIsolated {
+                completion?()
+            }
+        })
     }
 
     func ensureSpacesCollectionBehavior() {
@@ -255,6 +517,11 @@ final class ShelfWindow: NSPanel, QLPreviewPanelDataSource, QLPreviewPanelDelega
     /// Deterministic cleanup for permanently closed shelves (never called on Hide All / Show All).
     /// Breaks closure/view references immediately and closes the panel safely under ARC.
     func teardown() {
+        NSWorkspace.shared.notificationCenter.removeObserver(
+            self,
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil
+        )
         prepareForHide()
         onManualMoveBegan = nil
         onManualMoveUpdated = nil
@@ -266,6 +533,10 @@ final class ShelfWindow: NSPanel, QLPreviewPanelDataSource, QLPreviewPanelDelega
         dropContainerView.onDragHoverChanged = nil
         dropContainerView.onDraggingSessionEnded = nil
         isReleasedWhenClosed = false
+        attachedHostingView?.removeFromSuperview()
+        attachedHostingView = nil
+        glassEffectView.contentView = nil
+        hostedContentContainer.removeFromSuperview()
         for subview in dropContainerView.subviews {
             subview.removeFromSuperview()
         }

@@ -219,6 +219,8 @@ struct ShelfItemRowView: View {
     let onCopySelection: () -> Void
     let onClearShelf: () -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var nameAvailableWidth: CGFloat = 0
 
     private var isRowHovered: Bool {
@@ -256,15 +258,15 @@ struct ShelfItemRowView: View {
             HStack(spacing: 8) {
                 itemThumbnail
                     .frame(width: 32, height: 32)
-                    .clipShape(RoundedRectangle(cornerRadius: 7))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 7)
+                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
                             .strokeBorder(palette.borderColor, lineWidth: 0.75)
-                    )
-                    .background(
+                    }
+                    .background {
                         ShelfItemIconAnchor(shelfID: shelfID, itemID: item.id)
                             .allowsHitTesting(false)
-                    )
+                    }
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(item.displayName)
@@ -273,7 +275,7 @@ struct ShelfItemRowView: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(
+                        .background {
                             GeometryReader { geo in
                                 Color.clear
                                     .onAppear { nameAvailableWidth = geo.size.width }
@@ -281,7 +283,7 @@ struct ShelfItemRowView: View {
                                         nameAvailableWidth = newWidth
                                     }
                             }
-                        )
+                        }
 
                     HStack(spacing: 5) {
                         Text(item.subtitle)
@@ -304,7 +306,7 @@ struct ShelfItemRowView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
-            .overlay(
+            .overlay {
                 ShelfInteractiveDragSource(
                     shelfID: shelfID,
                     resolveDragItems: resolveDragItems,
@@ -321,7 +323,7 @@ struct ShelfItemRowView: View {
                         handleBodyHover(hovering, shelfScreenRect: shelfRect)
                     }
                 )
-            )
+            }
 
             // Permanently reserved width for Quick Look + Remove eliminates hover text spasm completely
             HStack(spacing: 2) {
@@ -338,6 +340,7 @@ struct ShelfItemRowView: View {
                         }
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Quick Look \(item.displayName)")
                 .help("Quick Look")
 
                 Button(action: onRemove) {
@@ -353,27 +356,31 @@ struct ShelfItemRowView: View {
                         }
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Remove \(item.displayName)")
                 .help("Remove from shelf")
             }
             .opacity(isRowHovered ? 1.0 : 0.0)
+            .scaleEffect(isRowHovered || reduceMotion ? 1.0 : 0.92)
             .allowsHitTesting(isRowHovered)
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 5)
-        .background(
+        .background {
             ZStack {
-                RoundedRectangle(cornerRadius: 9)
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
                     .fill(rowBackgroundColor)
                 ShelfRowHoverTracker(itemID: item.id, coordinator: hoverCoordinator)
                     .allowsHitTesting(false)
             }
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 9)
-                .strokeBorder(isSelected ? palette.accentColor.opacity(0.60) : Color.clear, lineWidth: 1)
-        )
-        .contentShape(RoundedRectangle(cornerRadius: 9))
-        .overlay(
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .strokeBorder(rowBorderColor, lineWidth: isSelected ? 1.15 : 0.75)
+                .allowsHitTesting(false)
+        }
+        .scaleEffect(isRowHovered && !reduceMotion ? 1.01 : 1.0)
+        .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .overlay {
             ShelfItemContextMenuOverlay(
                 shelfID: shelfID,
                 item: item,
@@ -382,10 +389,22 @@ struct ShelfItemRowView: View {
                 onRemove: onRemove,
                 onSelectAll: onSelectAll
             )
-        )
+        }
+        .animation(ShelfMotion.hover(reduceMotion: reduceMotion), value: isRowHovered)
+        .animation(ShelfMotion.hover(reduceMotion: reduceMotion), value: isSelected)
         .onDisappear {
             FilenameTooltipController.shared.hide(forToken: item.id)
         }
+    }
+
+    private var rowBorderColor: Color {
+        if isSelected {
+            return palette.accentColor.opacity(reduceTransparency ? 0.85 : 0.65)
+        }
+        if isRowHovered {
+            return palette.borderColor.opacity(reduceTransparency ? 0.90 : 0.65)
+        }
+        return reduceTransparency ? palette.dividerColor.opacity(0.60) : .clear
     }
 
     private func handleBodyHover(_ hovering: Bool, shelfScreenRect: NSRect) {

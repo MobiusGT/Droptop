@@ -1,9 +1,14 @@
 import AppKit
+import Combine
+import Foundation
 import QuickLookUI
 import SwiftUI
 
 @MainActor
 final class ShelfViewController: NSHostingController<ShelfContentView>, QLPreviewPanelDataSource, QLPreviewPanelDelegate {
+    private let store: ShelfStore
+    private var cancellables = Set<AnyCancellable>()
+
     init(
         store: ShelfStore,
         dropHighlight: ShelfDropHighlightState,
@@ -12,6 +17,7 @@ final class ShelfViewController: NSHostingController<ShelfContentView>, QLPrevie
         onRequestQuickLook: @escaping (ShelfItem) -> Void,
         onSelectionInteraction: @escaping () -> Void
     ) {
+        self.store = store
         super.init(
             rootView: ShelfContentView(
                 store: store,
@@ -26,6 +32,7 @@ final class ShelfViewController: NSHostingController<ShelfContentView>, QLPrevie
         // NSWindow.minSize so Auto Hide can cleanly shrink the window to 26pt/54pt strictly
         // inside `screen.frame` with ZERO bleeding into adjacent Virtual Desktops (Spaces)!
         sizingOptions = []
+        bindSurfacePaletteUpdates()
     }
 
     @MainActor required dynamic init?(coder: NSCoder) {
@@ -39,6 +46,66 @@ final class ShelfViewController: NSHostingController<ShelfContentView>, QLPrevie
         }
         view.wantsLayer = true
         view.layer?.backgroundColor = NSColor.clear.cgColor
+        view.layer?.isOpaque = false
+    }
+
+    override func viewDidAppear() {
+        super.viewDidAppear()
+        syncWindowSurfacePalette(animated: false)
+    }
+
+    /// Synchronizes the enclosing `ShelfWindow`'s `NSGlassEffectView` tint and Reduce Transparency
+    /// fallback surface whenever theme, random assignment, color variation, or system accent updates.
+    func syncWindowSurfacePalette(
+        selectedTheme: ShelfTheme? = nil,
+        assignedRandomTheme: ShelfTheme?? = nil,
+        colorVariationLevel: ColorVariationLevel? = nil,
+        animated: Bool
+    ) {
+        guard let shelfWindow = view.window as? ShelfWindow else { return }
+        let themeSetting = selectedTheme ?? AppSettings.shared.shelfTheme
+        let effectiveTheme: ShelfTheme
+        if themeSetting.isRandomTheme {
+            let resolvedRandom = assignedRandomTheme ?? store.assignedRandomTheme
+            effectiveTheme = resolvedRandom ?? .systemGlass
+        } else {
+            effectiveTheme = themeSetting
+        }
+        let variation = themeSetting.isRandomTheme ? ShelfColorVariation.identity : store.colorVariation
+        let level = colorVariationLevel ?? AppSettings.shared.colorVariationLevel
+        let palette = effectiveTheme.palette(variation: variation, level: level)
+        shelfWindow.applySurfacePalette(palette, animated: animated)
+    }
+
+    private func bindSurfacePaletteUpdates() {
+        // Combine `@Published` emits in `willSet`, so forward the emitted values explicitly.
+        AppSettings.shared.$shelfTheme
+            .dropFirst()
+            .sink { [weak self] newTheme in
+                self?.syncWindowSurfacePalette(selectedTheme: newTheme, animated: true)
+            }
+            .store(in: &cancellables)
+
+        AppSettings.shared.$colorVariationLevel
+            .dropFirst()
+            .sink { [weak self] newLevel in
+                self?.syncWindowSurfacePalette(colorVariationLevel: newLevel, animated: true)
+            }
+            .store(in: &cancellables)
+
+        store.$assignedRandomTheme
+            .dropFirst()
+            .sink { [weak self] newAssignedTheme in
+                self?.syncWindowSurfacePalette(assignedRandomTheme: .some(newAssignedTheme), animated: true)
+            }
+            .store(in: &cancellables)
+
+        NotificationCenter.default.publisher(for: NSColor.systemColorsDidChangeNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.syncWindowSurfacePalette(animated: true)
+            }
+            .store(in: &cancellables)
     }
 
     // MARK: - QLPreviewPanelController

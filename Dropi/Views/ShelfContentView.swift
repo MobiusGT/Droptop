@@ -1,11 +1,42 @@
 import AppKit
 import SwiftUI
 
+/// Shared native Apple spring motion tokens for Droptop shelf chrome, controls, and transitions.
+/// Every token adapts automatically to macOS Reduce Motion by substituting a short, zero-bounce
+/// ease/crossfade curve.
+enum ShelfMotion {
+    /// Tap- and hover-driven chrome changes, auto-hide expand/collapse, and theme transitions.
+    /// Critically damped (`bounce: 0`) so docked panels and controls never wobble on tap.
+    static func chrome(reduceMotion: Bool) -> Animation {
+        reduceMotion ? .easeInOut(duration: 0.15) : .smooth(duration: 0.32)
+    }
+
+    /// Drag-over elevation, drop-zone targeting, and item insertion/removal.
+    /// Slight brisk overshoot under normal motion; flattens to easeOut under Reduce Motion.
+    static func interactive(reduceMotion: Bool) -> Animation {
+        reduceMotion ? .easeOut(duration: 0.15) : .snappy(duration: 0.30)
+    }
+
+    /// Responsive hover and selection highlight settling with zero overshoot.
+    static func hover(reduceMotion: Bool) -> Animation {
+        reduceMotion ? .easeOut(duration: 0.12) : .smooth(duration: 0.22)
+    }
+
+    /// Liquid Glass morphing transitions inside `GlassEffectContainer`.
+    static func morph(reduceMotion: Bool) -> Animation {
+        reduceMotion ? .easeInOut(duration: 0.15) : .snappy(duration: 0.34)
+    }
+}
+
 struct ShelfContentView: View {
     @ObservedObject var store: ShelfStore
     @ObservedObject var dropHighlight: ShelfDropHighlightState
     @ObservedObject private var settings = AppSettings.shared
     @StateObject private var rowHover = ShelfRowHoverCoordinator()
+    @Namespace private var shelfGlassNamespace
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     let onRequestClose: () -> Void
     let onRequestResize: (CGFloat) -> Void
@@ -39,60 +70,83 @@ struct ShelfContentView: View {
         dropHighlight.dockedEdge == .left ? .trailing : .leading
     }
 
+    private var glassTransition: GlassEffectTransition {
+        reduceMotion ? .materialize : .matchedGeometry
+    }
+
     var body: some View {
         let palette = resolvedPalette
         GeometryReader { geo in
-            ZStack {
-                // Layer 1: Full shelf content lives inside a zero-min-width overlay so SwiftUI
-                // NEVER enforces a 282pt minimum width on NSWindow during Auto Hide (preventing
-                // any overflow onto adjacent Virtual Desktops), while staying anchored at fixed
-                // full width so growing out from the edge strip blooms smoothly with zero reflow!
-                Color.clear
-                    .frame(width: geo.size.width, height: geo.size.height)
-                    .overlay(alignment: contentAlignment) {
-                        fullShelfContent(palette: palette)
-                            .frame(width: Constants.Shelf.width, height: geo.size.height)
-                            .scaleEffect(x: isAutoHidden ? 0.94 : 1.0, y: 1.0, anchor: growthAnchor)
-                            .opacity(isAutoHidden ? 0.0 : 1.0)
-                            .allowsHitTesting(!isAutoHidden)
-                    }
-                    .clipped()
+            GlassEffectContainer(spacing: 16) {
+                ZStack {
+                    // Layer 1: Full shelf content lives inside a zero-min-width overlay so SwiftUI
+                    // NEVER enforces a 282pt minimum width on NSWindow during Auto Hide (preventing
+                    // any overflow onto adjacent Virtual Desktops), while staying anchored at fixed
+                    // full width so growing out from the edge strip blooms smoothly with zero reflow.
+                    // Conditional insertion/removal keeps glass controls at full opacity (no ancestor
+                    // opacity collapse) and allows native Liquid Glass morphing transitions.
+                    Color.clear
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .overlay(alignment: contentAlignment) {
+                            if !isAutoHidden {
+                                fullShelfContent(palette: palette)
+                                    .frame(width: Constants.Shelf.width, height: geo.size.height)
+                                    .transition(
+                                        reduceMotion
+                                            ? .opacity
+                                            : .scale(scale: 0.96, anchor: growthAnchor)
+                                    )
+                            }
+                        }
+                        .clipped()
 
-                // Layer 2: Auto-Hide edge tab fills the exact live collapsed window bounds
-                // (26pt for Handle Bar, 54pt for Icons / Shelf Number) and dissolves
-                // smoothly as the shelf grows out from behind it.
-                AutoHideTabView(
-                    store: store,
-                    style: settings.autoHideTabStyle,
-                    palette: palette
-                )
+                    // Layer 2: Auto-Hide edge tab fills the exact live collapsed window bounds
+                    // (26pt for Handle Bar, 54pt for Icons / Shelf Number) and shares
+                    // `shelfGlassNamespace` for smooth glass morphing into/out of the shelf chrome.
+                    if isAutoHidden {
+                        AutoHideTabView(
+                            store: store,
+                            style: settings.autoHideTabStyle,
+                            palette: palette,
+                            glassNamespace: shelfGlassNamespace
+                        )
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .allowsHitTesting(false)
+                        .transition(
+                            reduceMotion
+                                ? .opacity
+                                : .scale(scale: 0.94, anchor: growthAnchor)
+                        )
+                    }
+                }
                 .frame(width: geo.size.width, height: geo.size.height)
-                .opacity(isAutoHidden ? 1.0 : 0.0)
-                .allowsHitTesting(false)
             }
-            .frame(width: geo.size.width, height: geo.size.height)
-            .clipped()
         }
         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
-        .background(
-            ZStack {
-                Rectangle().fill(.ultraThinMaterial)
-                palette.backgroundTint
-            }
-        )
-        .clipShape(RoundedRectangle(cornerRadius: Constants.Shelf.cornerRadius))
-        .overlay(
-            RoundedRectangle(cornerRadius: Constants.Shelf.cornerRadius)
-                .strokeBorder(
-                    dropHighlight.isDropTargeted ? palette.accentColor.opacity(0.95) : palette.borderColor,
-                    lineWidth: dropHighlight.isDropTargeted ? 2.5 : 1.0
+        .background {
+            // The outer `NSGlassEffectView` (or opaque Reduce Transparency backing) in `ShelfWindow`
+            // owns the panel's Liquid Glass material and native rim. Keep SwiftUI's root transparent,
+            // adding only subtle accent elevation feedback while a drag hovers over the shelf.
+            RoundedRectangle(cornerRadius: Constants.Shelf.cornerRadius, style: .continuous)
+                .fill(
+                    palette.accentColor.opacity(
+                        dropHighlight.isDropTargeted ? (palette.isLightTheme ? 0.08 : 0.12) : 0.0
+                    )
                 )
-        )
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: Constants.Shelf.cornerRadius, style: .continuous)
+                .strokeBorder(
+                    dropHighlight.isDropTargeted ? palette.accentColor.opacity(0.95) : .clear,
+                    lineWidth: 2.5
+                )
+                .allowsHitTesting(false)
+        }
         .preferredColorScheme(palette.preferredColorScheme)
-        .animation(.easeInOut(duration: 0.16), value: dropHighlight.isDropTargeted)
-        .animation(.easeOut(duration: 0.24), value: isAutoHidden)
-        .animation(.easeInOut(duration: 0.22), value: activeTheme)
-        .animation(.easeInOut(duration: 0.22), value: settings.colorVariationLevel)
+        .animation(ShelfMotion.interactive(reduceMotion: reduceMotion), value: dropHighlight.isDropTargeted)
+        .animation(ShelfMotion.chrome(reduceMotion: reduceMotion), value: isAutoHidden)
+        .animation(ShelfMotion.chrome(reduceMotion: reduceMotion), value: activeTheme)
+        .animation(ShelfMotion.chrome(reduceMotion: reduceMotion), value: settings.colorVariationLevel)
         .onChange(of: store.items.count) { _, newCount in
             rowHover.pruneHover(validItemIDs: Set(store.items.map(\.id)))
             rowHover.scheduleReconcile()
@@ -124,20 +178,40 @@ struct ShelfContentView: View {
             if store.items.isEmpty {
                 VStack(spacing: 4) {
                     DropZoneView(isDropTargeted: dropHighlight.isDropTargeted, palette: palette)
+                        .transition(.opacity)
                     HStack {
                         Spacer()
                         Button {
                             _ = store.addFromClipboard()
                         } label: {
                             Label("Paste", systemImage: "doc.on.clipboard")
-                                .font(.system(size: 10.5, weight: .medium))
-                                .foregroundStyle(palette.secondaryTextColor)
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 3.5)
-                                .background(palette.controlFill, in: Capsule())
-                                .hoverDarken(in: Capsule())
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(palette.primaryTextColor)
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 4.5)
+                                .background {
+                                    Capsule()
+                                        .fill(reduceTransparency ? palette.controlFill : .clear)
+                                }
+                                .overlay {
+                                    Capsule()
+                                        .strokeBorder(
+                                            reduceTransparency ? palette.borderColor : .clear,
+                                            lineWidth: 0.75
+                                        )
+                                }
+                                .glassEffect(
+                                    reduceTransparency
+                                        ? .identity
+                                        : .regular.tint(palette.controlGlassTint).interactive(),
+                                    in: .capsule
+                                )
+                                .glassEffectID("pasteButton", in: shelfGlassNamespace)
+                                .glassEffectTransition(glassTransition)
+                                .contentShape(Capsule())
                         }
                         .buttonStyle(.plain)
+                        .help("Paste clipboard items into this shelf")
                         Spacer()
                     }
                     .padding(.bottom, 8)
@@ -152,6 +226,7 @@ struct ShelfContentView: View {
                 bottomDragBar(palette: palette)
             }
         }
+        .animation(ShelfMotion.interactive(reduceMotion: reduceMotion), value: store.items.isEmpty)
     }
 
     private func themeDivider(palette: ResolvedShelfPalette) -> some View {
@@ -165,19 +240,38 @@ struct ShelfContentView: View {
     private func headerBar(palette: ResolvedShelfPalette) -> some View {
         HStack(spacing: 6) {
             Button(action: onRequestClose) {
-                Image(systemName: "xmark.circle.fill")
-                    .font(.system(size: 16))
-                    .symbolRenderingMode(.palette)
-                    .foregroundStyle(palette.primaryTextColor.opacity(0.85), palette.controlFill)
-                    .frame(width: 20, height: 20)
-                    .hoverDarken(in: Circle())
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(palette.primaryTextColor)
+                    .frame(width: 24, height: 24)
+                    .background {
+                        Circle()
+                            .fill(reduceTransparency ? palette.controlFill : .clear)
+                    }
+                    .overlay {
+                        Circle()
+                            .strokeBorder(
+                                reduceTransparency ? palette.borderColor : .clear,
+                                lineWidth: 0.75
+                            )
+                    }
+                    .glassEffect(
+                        reduceTransparency
+                            ? .identity
+                            : .regular.tint(palette.controlGlassTint).interactive(),
+                        in: .circle
+                    )
+                    .glassEffectID("closeButton", in: shelfGlassNamespace)
+                    .glassEffectTransition(glassTransition)
+                    .contentShape(Circle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Close shelf")
             .help("Close this shelf")
 
             HStack(spacing: 5) {
                 Image(systemName: "line.3.horizontal")
-                    .font(.system(size: 9.5, weight: .semibold))
+                    .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(palette.tertiaryTextColor)
 
                 Text(store.title)
@@ -186,11 +280,30 @@ struct ShelfContentView: View {
 
                 if !store.items.isEmpty {
                     Text(store.items.count == 1 ? "1 Item" : store.items.dropshelfSummaryLabel)
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(palette.secondaryTextColor)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1.5)
-                        .background(palette.controlFill, in: Capsule())
+                        .font(.system(size: 11, weight: .medium))
+                        .contentTransition(.numericText())
+                        .foregroundStyle(palette.primaryTextColor)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background {
+                            Capsule()
+                                .fill(reduceTransparency ? palette.controlFill : .clear)
+                        }
+                        .overlay {
+                            Capsule()
+                                .strokeBorder(
+                                    reduceTransparency ? palette.borderColor : .clear,
+                                    lineWidth: 0.75
+                                )
+                        }
+                        .glassEffect(
+                            reduceTransparency
+                                ? .identity
+                                : .regular.tint(palette.controlGlassTint),
+                            in: .capsule
+                        )
+                        .glassEffectID("itemCount", in: shelfGlassNamespace)
+                        .glassEffectTransition(glassTransition)
                         .lineLimit(1)
                 }
 
@@ -198,26 +311,51 @@ struct ShelfContentView: View {
             }
             .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
             .contentShape(Rectangle())
-            .overlay(WindowDragGesture())
+            .overlay {
+                WindowDragGesture()
+            }
             .help("Drag up/down to reposition, or past the center of the screen to switch sides")
 
             Button {
                 store.togglePinned()
             } label: {
+                // Keep `.rotationEffect` strictly on the inner glyph — never on the glass view itself.
                 Image(systemName: store.isPinned ? "pin.fill" : "pin")
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(store.isPinned ? palette.accentColor : palette.secondaryTextColor)
+                    .foregroundStyle(store.isPinned ? palette.accentForegroundColor : palette.primaryTextColor)
                     .rotationEffect(.degrees(store.isPinned ? 0 : 45))
-                    .frame(width: 22, height: 22)
-                    .background(
-                        store.isPinned
-                            ? palette.accentColor.opacity(palette.isLightTheme ? 0.16 : 0.22)
-                            : palette.controlFill,
-                        in: Circle()
+                    .frame(width: 24, height: 24)
+                    .background {
+                        Circle()
+                            .fill(
+                                reduceTransparency
+                                    ? (store.isPinned ? palette.accentColor : palette.controlFill)
+                                    : .clear
+                            )
+                    }
+                    .overlay {
+                        Circle()
+                            .strokeBorder(
+                                reduceTransparency
+                                    ? (store.isPinned ? palette.accentColor : palette.borderColor)
+                                    : .clear,
+                                lineWidth: 0.75
+                            )
+                    }
+                    .glassEffect(
+                        reduceTransparency
+                            ? .identity
+                            : .regular
+                                .tint(store.isPinned ? palette.prominentGlassTint : palette.controlGlassTint)
+                                .interactive(),
+                        in: .circle
                     )
-                    .hoverDarken(in: Circle())
+                    .glassEffectID("pinToggle", in: shelfGlassNamespace)
+                    .glassEffectTransition(glassTransition)
+                    .contentShape(Circle())
             }
             .buttonStyle(.plain)
+            .animation(ShelfMotion.chrome(reduceMotion: reduceMotion), value: store.isPinned)
             .accessibilityLabel(store.isPinned ? "Unpin shelf" : "Pin shelf")
             .accessibilityValue(store.isPinned ? "Pinned" : "Unpinned")
             .help(
@@ -228,6 +366,7 @@ struct ShelfContentView: View {
         }
         .padding(.horizontal, Constants.Shelf.padding)
         .padding(.vertical, 7)
+        .animation(ShelfMotion.morph(reduceMotion: reduceMotion), value: store.items.count)
     }
 
     // MARK: - Selection Toolbar
@@ -240,27 +379,48 @@ struct ShelfContentView: View {
             } label: {
                 HStack(spacing: 4) {
                     Image(systemName: store.isAllSelected ? "checkmark.circle.fill" : "circle")
-                        .font(.system(size: 11.5))
+                        .font(.system(size: 11.5, weight: .medium))
                     Text(store.isAllSelected ? "None" : "All")
-                        .font(.system(size: 10.5, weight: .medium))
+                        .font(.system(size: 11, weight: .medium))
                 }
-                .foregroundStyle(store.isAllSelected ? palette.accentColor : palette.secondaryTextColor)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3)
-                .background(palette.controlFill, in: Capsule())
-                .hoverDarken(in: Capsule())
+                .foregroundStyle(store.isAllSelected ? palette.accentColor : palette.primaryTextColor)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3.5)
+                .background {
+                    Capsule()
+                        .fill(reduceTransparency ? palette.controlFill : .clear)
+                }
+                .overlay {
+                    Capsule()
+                        .strokeBorder(
+                            reduceTransparency ? palette.borderColor : .clear,
+                            lineWidth: 0.75
+                        )
+                }
+                .glassEffect(
+                    reduceTransparency
+                        ? .identity
+                        : .regular
+                            .tint(store.isAllSelected ? palette.accentColor.opacity(0.22) : palette.controlGlassTint)
+                            .interactive(),
+                    in: .capsule
+                )
+                .glassEffectID("selectAllPill", in: shelfGlassNamespace)
+                .glassEffectTransition(glassTransition)
+                .contentShape(Capsule())
             }
             .buttonStyle(.plain)
             .help(store.isAllSelected ? "Deselect all items" : "Select all items in this shelf")
 
             if !store.selectedIDs.isEmpty {
                 Text("\(store.selectedIDs.count) of \(store.items.count) selected")
-                    .font(.system(size: 10.5, weight: .medium))
+                    .font(.system(size: 11, weight: .medium))
+                    .contentTransition(.numericText())
                     .foregroundStyle(palette.accentColor)
                     .lineLimit(1)
             } else {
                 Text("Click to select · Drag any row")
-                    .font(.system(size: 10))
+                    .font(.system(size: 10.5))
                     .foregroundStyle(palette.tertiaryTextColor)
                     .lineLimit(1)
             }
@@ -272,13 +432,32 @@ struct ShelfContentView: View {
                     store.copySelectionOrAllToClipboard()
                 } label: {
                     Image(systemName: "doc.on.doc")
-                        .font(.system(size: 11))
-                        .foregroundStyle(palette.secondaryTextColor)
-                        .frame(width: 22, height: 22)
-                        .background(palette.controlFill, in: Circle())
-                        .hoverDarken(in: Circle())
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(palette.primaryTextColor)
+                        .frame(width: 24, height: 24)
+                        .background {
+                            Circle()
+                                .fill(reduceTransparency ? palette.controlFill : .clear)
+                        }
+                        .overlay {
+                            Circle()
+                                .strokeBorder(
+                                    reduceTransparency ? palette.borderColor : .clear,
+                                    lineWidth: 0.75
+                                )
+                        }
+                        .glassEffect(
+                            reduceTransparency
+                                ? .identity
+                                : .regular.tint(palette.controlGlassTint).interactive(),
+                            in: .circle
+                        )
+                        .glassEffectID("copyButton", in: shelfGlassNamespace)
+                        .glassEffectTransition(glassTransition)
+                        .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(store.selectedIDs.isEmpty ? "Copy all items" : "Copy selected items")
                 .help(store.selectedIDs.isEmpty ? "Copy all items" : "Copy selected items")
             }
 
@@ -290,17 +469,38 @@ struct ShelfContentView: View {
                 }
             } label: {
                 Image(systemName: "trash")
-                    .font(.system(size: 11))
-                    .foregroundStyle(palette.secondaryTextColor)
-                    .frame(width: 22, height: 22)
-                    .background(palette.controlFill, in: Circle())
-                    .hoverDarken(in: Circle())
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(palette.primaryTextColor)
+                    .frame(width: 24, height: 24)
+                    .background {
+                        Circle()
+                            .fill(reduceTransparency ? palette.controlFill : .clear)
+                    }
+                    .overlay {
+                        Circle()
+                            .strokeBorder(
+                                reduceTransparency ? palette.borderColor : .clear,
+                                lineWidth: 0.75
+                            )
+                    }
+                    .glassEffect(
+                        reduceTransparency
+                            ? .identity
+                            : .regular.tint(palette.controlGlassTint).interactive(),
+                        in: .circle
+                    )
+                    .glassEffectID("clearButton", in: shelfGlassNamespace)
+                    .glassEffectTransition(glassTransition)
+                    .contentShape(Circle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(store.selectedIDs.isEmpty ? "Clear this shelf" : "Remove selected items")
             .help(store.selectedIDs.isEmpty ? "Clear this shelf" : "Remove selected items")
         }
         .padding(.horizontal, Constants.Shelf.padding)
         .padding(.vertical, 6)
+        .animation(ShelfMotion.hover(reduceMotion: reduceMotion), value: store.selectedIDs)
+        .animation(ShelfMotion.morph(reduceMotion: reduceMotion), value: settings.showCopyButtonInShelf)
     }
 
     // MARK: - Listed Selectable Items
@@ -354,10 +554,19 @@ struct ShelfContentView: View {
                             store.clearAll()
                         }
                     )
+                    .transition(
+                        reduceMotion
+                            ? .opacity
+                            : .asymmetric(
+                                insertion: .scale(scale: 0.94).combined(with: .opacity),
+                                removal: .scale(scale: 0.94).combined(with: .opacity)
+                            )
+                    )
                 }
             }
             .padding(.horizontal, 7)
             .padding(.vertical, 6)
+            .animation(ShelfMotion.interactive(reduceMotion: reduceMotion), value: store.items.map(\.id))
         }
         .onScrollGeometryChange(for: CGFloat.self) { geometry in
             geometry.contentOffset.y
@@ -370,42 +579,46 @@ struct ShelfContentView: View {
     // MARK: - Bottom Drag-Out Bar
 
     private func bottomDragBar(palette: ResolvedShelfPalette) -> some View {
-        HStack(spacing: 6) {
+        let count = store.items.count
+        let primaryTitle = store.hasPartialSelection
+            ? "Drag \(store.selectedIDs.count) Selected"
+            : (count == 1 ? "Drag Item" : "Drag All (\(count))")
+        let primarySymbol = store.hasPartialSelection
+            ? "hand.draw.fill"
+            : (count == 1 ? "hand.draw.fill" : "square.stack.3d.up.fill")
+        let primaryHelp = store.hasPartialSelection
+            ? "Drag selected items out together · Hold ⌥ Option to copy"
+            : (count == 1
+                ? "Drag item out · Hold ⌥ Option to copy"
+                : "Drag all \(count) items out as a stack · Hold ⌥ Option to copy")
+
+        return HStack(spacing: 6) {
+            dragPill(
+                palette: palette,
+                title: primaryTitle,
+                symbol: primarySymbol,
+                isProminent: true,
+                glassID: "primaryDragPill",
+                helpText: primaryHelp,
+                resolveItems: { store.hasPartialSelection ? store.selectedItems : store.items }
+            )
+
             if store.hasPartialSelection {
                 dragPill(
                     palette: palette,
-                    title: "Drag \(store.selectedIDs.count) Selected",
-                    symbol: "hand.draw.fill",
-                    isProminent: true,
-                    helpText: "Drag selected items out together · Hold ⌥ Option to copy",
-                    resolveItems: { store.selectedItems }
-                )
-
-                dragPill(
-                    palette: palette,
-                    title: "All (\(store.items.count))",
+                    title: "All (\(count))",
                     symbol: "square.stack.3d.up.fill",
                     isProminent: false,
-                    helpText: "Drag all \(store.items.count) items as a stack · Hold ⌥ Option to copy",
+                    glassID: "secondaryDragPill",
+                    helpText: "Drag all \(count) items as a stack · Hold ⌥ Option to copy",
                     resolveItems: { store.items }
                 )
-                .frame(width: 82)
-            } else {
-                let count = store.items.count
-                dragPill(
-                    palette: palette,
-                    title: count == 1 ? "Drag Item" : "Drag All (\(count))",
-                    symbol: count == 1 ? "hand.draw.fill" : "square.stack.3d.up.fill",
-                    isProminent: true,
-                    helpText: count == 1
-                        ? "Drag item out · Hold ⌥ Option to copy"
-                        : "Drag all \(count) items out as a stack · Hold ⌥ Option to copy",
-                    resolveItems: { store.items }
-                )
+                .frame(width: 84)
             }
         }
         .padding(.horizontal, Constants.Shelf.padding)
         .padding(.vertical, 8)
+        .animation(ShelfMotion.morph(reduceMotion: reduceMotion), value: store.hasPartialSelection)
     }
 
     private func dragPill(
@@ -413,6 +626,7 @@ struct ShelfContentView: View {
         title: String,
         symbol: String,
         isProminent: Bool,
+        glassID: String,
         helpText: String,
         resolveItems: @escaping () -> [ShelfItem]
     ) -> some View {
@@ -422,6 +636,8 @@ struct ShelfContentView: View {
             title: title,
             symbol: symbol,
             isProminent: isProminent,
+            glassID: glassID,
+            glassNamespace: shelfGlassNamespace,
             helpText: helpText,
             resolveItems: resolveItems
         )
@@ -434,36 +650,58 @@ private struct ShelfDragPillView: View {
     let title: String
     let symbol: String
     let isProminent: Bool
+    let glassID: String
+    let glassNamespace: Namespace.ID
     let helpText: String
     let resolveItems: () -> [ShelfItem]
 
-    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var isHovered = false
 
     var body: some View {
-        let isLight = (colorScheme == .light)
-        let shape = RoundedRectangle(cornerRadius: 9)
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
         HStack(spacing: 5) {
             Image(systemName: symbol)
                 .font(.system(size: 11, weight: .semibold))
             Text(title)
                 .font(.system(size: 11.5, weight: .semibold))
+                .contentTransition(.numericText())
                 .lineLimit(1)
         }
         .foregroundStyle(isProminent ? palette.accentForegroundColor : palette.primaryTextColor)
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 6.5)
+        .padding(.vertical, 7)
         .padding(.horizontal, 10)
-        .background(
+        .background {
+            shape.fill(
+                reduceTransparency
+                    ? (isProminent ? palette.accentColor : palette.controlFill)
+                    : .clear
+            )
+        }
+        .overlay {
             shape
-                .fill(isProminent ? palette.accentColor.opacity(0.92) : palette.controlFill)
-        )
-        .overlay(
-            shape
-                .fill(Color.black.opacity(isHovered ? (isLight ? 0.16 : 0.28) : 0.0))
+                .strokeBorder(
+                    reduceTransparency
+                        ? (isHovered ? palette.primaryTextColor.opacity(0.32) : palette.borderColor)
+                        : .clear,
+                    lineWidth: isHovered ? 1.0 : 0.75
+                )
                 .allowsHitTesting(false)
+        }
+        .glassEffect(
+            reduceTransparency
+                ? .identity
+                : .regular
+                    .tint(isProminent ? palette.prominentGlassTint : palette.controlGlassTint)
+                    .interactive(),
+            in: shape
         )
-        .overlay(
+        .glassEffectID(glassID, in: glassNamespace)
+        .glassEffectTransition(reduceMotion ? .materialize : .matchedGeometry)
+        .contentShape(shape)
+        .overlay {
             ShelfInteractiveDragSource(
                 shelfID: store.id,
                 resolveDragItems: resolveItems,
@@ -484,10 +722,10 @@ private struct ShelfDragPillView: View {
                     isHovered = hovering
                 }
             )
-        )
-        .clipShape(shape)
+        }
+        .scaleEffect(isHovered && !reduceMotion ? 1.015 : 1.0)
         .help(helpText)
-        .animation(.easeOut(duration: 0.10), value: isHovered)
+        .animation(ShelfMotion.hover(reduceMotion: reduceMotion), value: isHovered)
     }
 }
 
