@@ -51,8 +51,10 @@ final class AppSettings: ObservableObject {
     /// Controls how auto-hidden shelves appear while tucked at the screen edge.
     @Published var autoHideTabStyle: AutoHideTabStyle {
         didSet {
-            UserDefaults.standard.set(autoHideTabStyle.rawValue, forKey: Keys.autoHideTabStyle)
-            UserDefaults.standard.removeObject(forKey: Keys.prettyAutoHideTab)
+            if !isApplyingEphemeralDemoOverrides {
+                UserDefaults.standard.set(autoHideTabStyle.rawValue, forKey: Keys.autoHideTabStyle)
+                UserDefaults.standard.removeObject(forKey: Keys.prettyAutoHideTab)
+            }
         }
     }
     @Published var shelfTheme: ShelfTheme {
@@ -199,12 +201,19 @@ final class AppSettings: ObservableObject {
     }
 
     /// Applies ephemeral in-memory settings for `--demo-mode` / `--demo-dark` launches
-    /// without mutating persisted `UserDefaults` values.
-    func applyDemoOverrides(forceDarkMode: Bool) {
+    /// without mutating persisted `UserDefaults` values. An optional `--demo-scene` preset
+    /// additionally forces its auto-hide tab style or dark theme, still in memory only.
+    func applyDemoOverrides(forceDarkMode: Bool, scene: DemoModeScene? = nil) {
         isApplyingEphemeralDemoOverrides = true
         defer { isApplyingEphemeralDemoOverrides = false }
-        autoHideEnabled = false
-        if forceDarkMode {
+        let sceneTabStyle = scene?.autoHideTabStyle
+        autoHideEnabled = (sceneTabStyle != nil)
+        if let sceneTabStyle {
+            autoHideTabStyle = sceneTabStyle
+        }
+        if let sceneTheme = scene?.themeOverride {
+            shelfTheme = sceneTheme
+        } else if forceDarkMode {
             shelfTheme = .systemGlass
         }
     }

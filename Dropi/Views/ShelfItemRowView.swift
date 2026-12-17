@@ -224,7 +224,8 @@ struct ShelfItemRowView: View {
     @State private var nameAvailableWidth: CGFloat = 0
 
     private var isRowHovered: Bool {
-        isHovered && !isAutoHidden
+        // `DemoScenePresentation.forcedHoverItemID` is only ever set by `--demo-scene=overview`.
+        (isHovered || DemoScenePresentation.forcedHoverItemID == item.id) && !isAutoHidden
     }
 
     private var isNameTruncated: Bool {
@@ -517,6 +518,8 @@ private struct ShelfItemContextMenuOverlay: NSViewRepresentable {
         nsView.onQuickLook = onQuickLook
         nsView.onRemove = onRemove
         nsView.onSelectAll = onSelectAll
+        // No-op unless a `--demo-scene` capture preset targets this row.
+        DemoScenePresentation.registerAnchorIfNeeded(nsView, itemID: item.id)
     }
 }
 

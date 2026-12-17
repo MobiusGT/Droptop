@@ -78,6 +78,27 @@ final class FilenameTooltipController {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.14, execute: work)
     }
 
+    /// `--demo-scene=overview` capture hook: presents the tooltip immediately beside the shelf at a
+    /// fixed row anchor, bypassing the live-cursor gate used by `scheduleShow`.
+    func presentForDemo(
+        text: String,
+        token: UUID,
+        anchorScreenPoint: NSPoint,
+        shelfScreenRect: NSRect,
+        theme: ShelfTheme? = nil,
+        colorVariation: ShelfColorVariation = .identity
+    ) {
+        cancelPending()
+        activeToken = token
+        present(
+            text: text,
+            cursorPoint: anchorScreenPoint,
+            shelfScreenRect: shelfScreenRect,
+            theme: theme,
+            colorVariation: colorVariation
+        )
+    }
+
     func hide(forToken token: UUID? = nil) {
         if let token, let activeToken, activeToken != token {
             return

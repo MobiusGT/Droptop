@@ -423,11 +423,16 @@ final class ShelfManager {
     /// launches without touching live user files or persisting settings mutations.
     @discardableResult
     func presentDemoShelf(configuration: DemoModeConfiguration) -> ShelfInstance? {
-        guard let screen = NSScreen.screens.first else { return nil }
+        guard configuration.isEnabled, let screen = NSScreen.screens.first else { return nil }
 
-        AppSettings.shared.applyDemoOverrides(forceDarkMode: configuration.forceDarkMode)
+        let scene = configuration.scene
+        AppSettings.shared.applyDemoOverrides(forceDarkMode: configuration.forceDarkMode, scene: scene)
         if configuration.forceDarkMode {
             NSApp.appearance = NSAppearance(named: .darkAqua)
+        }
+        DemoScenePresentation.prepare(for: scene)
+        if let scene, !scene.presentsShelf {
+            return nil
         }
 
         let shelf = createAndPresentShelf(
@@ -435,10 +440,16 @@ final class ShelfManager {
             preferredCenterY: screen.visibleFrame.midY,
             on: screen,
             temporaryForDrag: false,
-            animateIn: false
+            animateIn: false,
+            demoShelfNumber: scene?.demoShelfNumber
         )
 
-        let demoItems = DemoModeSeedCatalog.makeShelfItems(in: shelf.store.stagingDirectory)
+        let demoItems: [ShelfItem]
+        if let scene {
+            demoItems = DemoSceneSeedCatalog.makeShelfItems(for: scene, in: shelf.store.stagingDirectory)
+        } else {
+            demoItems = DemoModeSeedCatalog.makeShelfItems(in: shelf.store.stagingDirectory)
+        }
         if !demoItems.isEmpty {
             shelf.store.addMany(demoItems)
         }
@@ -468,7 +479,81 @@ final class ShelfManager {
             shelf.panel.appearance = NSAppearance(named: .darkAqua)
         }
         shelf.panel.orderFrontRegardless()
+        if let scene {
+            scheduleDemoSceneCapturePresentation(scene, for: shelf)
+        }
         return shelf
+    }
+
+    /// Applies the post-layout capture state for a `--demo-scene` preset once SwiftUI rows exist:
+    /// docked auto-hidden tab, forced filename tooltip, or the row's native context menu.
+    private func scheduleDemoSceneCapturePresentation(_ scene: DemoModeScene, for shelf: ShelfInstance) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self, weak shelf] in
+            MainActor.assumeIsolated {
+                guard let self, let shelf, shelf.isVisible else { return }
+                if scene.autoHideTabStyle != nil {
+                    self.forceDemoAutoHidden(shelf)
+                } else if scene == .overview {
+                    self.presentDemoFilenameTooltip(for: shelf)
+                } else if scene == .quickActions {
+                    self.presentDemoContextMenu()
+                }
+            }
+        }
+    }
+
+    private func forceDemoAutoHidden(_ shelf: ShelfInstance) {
+        guard !shelf.isAutoHidden, let screen = resolveScreen(for: shelf) else { return }
+        shelf.pendingAutoHideTask?.cancel()
+        shelf.pendingAutoHideTask = nil
+        shelf.panel.releaseKeyFocus()
+        FilenameTooltipController.shared.hide()
+        let hiddenFrame = ShelfLayoutSolver.autoHideFrame(
+            from: shelf.expandedFrame,
+            edge: shelf.dockedEdge,
+            screenFrame: screen.frame,
+            visibleWidth: currentAutoHideVisibleWidth()
+        )
+        shelf.isAutoHidden = true
+        shelf.panel.setFrame(hiddenFrame, display: true)
+        shelf.panel.alphaValue = 1.0
+        updateAutoHideWatchdog()
+    }
+
+    private func presentDemoFilenameTooltip(for shelf: ShelfInstance) {
+        guard let itemID = DemoScenePresentation.forcedHoverItemID,
+              let item = shelf.store.items.first(where: { $0.id == itemID }),
+              let rowRect = DemoScenePresentation.anchorRowScreenRect() else {
+            return
+        }
+        FilenameTooltipController.shared.presentForDemo(
+            text: item.displayName,
+            token: item.id,
+            anchorScreenPoint: NSPoint(x: rowRect.midX, y: rowRect.midY),
+            shelfScreenRect: shelf.panel.frame,
+            theme: shelf.store.effectiveTheme(for: AppSettings.shared.shelfTheme),
+            colorVariation: shelf.store.colorVariation
+        )
+    }
+
+    private func presentDemoContextMenu() {
+        guard let anchor = DemoScenePresentation.anchorView, let window = anchor.window else { return }
+        let localPoint = NSPoint(x: anchor.bounds.midX, y: anchor.bounds.midY)
+        let windowPoint = anchor.convert(localPoint, to: nil)
+        guard let event = NSEvent.mouseEvent(
+            with: .rightMouseDown,
+            location: windowPoint,
+            modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 0,
+            clickCount: 1,
+            pressure: 1.0
+        ), let menu = anchor.menu(for: event) else {
+            return
+        }
+        NSMenu.popUpContextMenu(menu, with: event, for: anchor)
     }
 
     @discardableResult
@@ -1145,11 +1230,12 @@ final class ShelfManager {
         supportsPullAwayRetraction: Bool = false,
         temporaryTriggerAnchor: NSPoint? = nil,
         anchoredFrameOverride: NSRect? = nil,
-        animateIn: Bool = true
+        animateIn: Bool = true,
+        demoShelfNumber: Int? = nil
     ) -> ShelfInstance {
         ShelfStore.pruneRetained()
-        let number = nextAvailableShelfNumber()
-        let variation = pickColorVariation(forShelfNumber: number)
+        let number = demoShelfNumber ?? nextAvailableShelfNumber()
+        let variation: ShelfColorVariation = (demoShelfNumber != nil) ? .identity : pickColorVariation(forShelfNumber: number)
         let selectedTheme = AppSettings.shared.shelfTheme
         let assignedRandomTheme = pickRandomThemeIfNeeded(for: selectedTheme)
         let effectiveTheme = assignedRandomTheme ?? selectedTheme
