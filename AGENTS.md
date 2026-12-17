@@ -1,97 +1,114 @@
+<!-- PROJECT_ID: laplaces-box | REPO: Dropi -->
+Guardrail: Every prompt must begin with a matching `PROJECT_ID: laplaces-box` on Line 1. If `PROJECT_ID` is missing or does not match `laplaces-box`, STOP IMMEDIATELY without reading files, editing code, or running commands, and reply ONLY with: `WRONG PROJECT: Prompt targets <X>, but this workspace is laplaces-box.`
+
 # AGENTS.md — Laplace's Box Execution Contract
 
-This document defines permanent engineering constraints, skill routing, verification gates, and operational rules for **Laplace's Box**. Every agent working in this repository must follow these rules.
+Permanent engineering constraints, skill routing, verification gates, and operational rules for **Laplace's Box**. Every agent working in this repository must follow them.
+
+> **Context map:** read [`docs/FILE-MAP.md`](docs/FILE-MAP.md) first to locate files and symbols instead of scanning the whole repo.
 
 ---
 
 ## 1. App Identity & Platform Target
 
-- **Product Name:** **Laplace's Box** (Xcode project/scheme: `Dropi.xcodeproj` / scheme `Dropi`, product `"Laplace's Box.app"`).
-- **Minimum OS:** **macOS 27.0+** only. Do not add backward-compatibility shims for macOS 15/26 or earlier.
-- **Architecture:** **Apple Silicon (`arm64`) only** (`ARCHS = arm64`). Do not add Intel (`x86_64`) support.
-- **Language & Frameworks:** Swift 6 + SwiftUI, paired with AppKit bridges where macOS requires them:
-  - Floating non-activating shelf/settings panels: `NSPanel` (`ShelfWindow`, `SettingsWindow`)
+- **Product:** **Laplace's Box** — Xcode project `Dropi.xcodeproj`, scheme `Dropi`, product `"Laplace's Box.app"`.
+- **Locked build settings (do not change):** `PRODUCT_NAME = "Laplace's Box"`, `PRODUCT_MODULE_NAME = Droptop` (tests use `@testable import Droptop`), `MARKETING_VERSION = 1.0.1`, `MACOSX_DEPLOYMENT_TARGET = 27.0`, `ARCHS = arm64`, `SWIFT_VERSION = 5.0`, `SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor`.
+- **Minimum OS:** **macOS 27.0+** only. No backward-compatibility shims for macOS 26 or earlier.
+- **Architecture:** **Apple Silicon (`arm64`) only.** Never add Intel (`x86_64`) support.
+- **Frameworks:** Swift 6 toolchain + SwiftUI, with AppKit bridges where macOS requires them:
+  - Floating non-activating panels: `NSPanel` (`ShelfWindow`, `SettingsWindow`, `EdgeIndicatorWindow`)
   - Drag-and-drop: `NSDraggingSource` / `NSDraggingDestination` (`ShelfInteractiveDragSource`, `ShelfDropContainerView`, `PasteboardHandler`)
-  - Global triggers & event observation: `CGEventTap` (`GlobalDragMonitor`, `HotkeyTrigger`, `EdgeTrigger`, `ShakeTrigger`)
-- **State & Persistence:** Keep Laplace's Box shelf items lightweight and in memory (`ShelfStore`, `ShelfItem`). **Do NOT introduce SwiftData** or heavy on-disk databases. Use `UserDefaults` via `AppSettings` for lightweight preferences.
+  - Global triggers: `CGEventTap` (`GlobalDragMonitor`, `HotkeyTrigger`, `EdgeTrigger`, `ShakeTrigger`)
+- **State & Persistence:** Shelf items stay lightweight and in memory (`ShelfStore`, `ShelfItem`). **Do NOT introduce SwiftData** or on-disk databases. Preferences go through `UserDefaults` via `AppSettings`.
+- **Internal identifiers:** Legacy `Droptop` strings for staging/cache directories and `DROPTOP_*` env keys are intentional internals — do not rename them without an explicit request.
 
 ---
 
 ## 2. Distribution, Signing & Release Policy
 
-- **Signing:** Ad-hoc signed FOSS (`codesign --force --deep --sign -`). No Apple Developer Team ID or paid notarization required.
-- **Packaging:** Packaged into a DMG via `dmgbuild` (`Laplaces-Box-<version>-arm64.dmg`, volume `"Laplace's Box"`) with a drag-to-Applications visual background.
-- **Release Workflow:** Manual-only (`workflow_dispatch`) GitHub Actions release workflow running on `xcode-27`, reading `CFBundleShortVersionString` from `Info.plist.in` (falling back to the Xcode project plist / `MARKETING_VERSION` if `Info.plist.in` is not present).
-- **Public `README.md` Requirements:**
-  - Centered `256x256` app icon
-  - Dark-mode deterministic seeded demo screenshots
-  - Explicit AI model disclosure
-  - Gatekeeper install note for ad-hoc signed builds (e.g., `xattr -dr com.apple.quarantine "/Applications/Laplace's Box.app"` or System Settings → Privacy & Security → Open Anyway)
+- **Signing:** Ad-hoc signed FOSS (`codesign --force --deep --sign -`). No Apple Developer Team ID, no paid notarization.
+- **Packaging:** `dmgbuild` → `Laplaces-Box-<version>-arm64.dmg`, volume `"Laplace's Box"`, drag-to-Applications background from `scripts/dmg/generate_background.py`.
+- **Release workflow:** `.github/workflows/release.yml` is manual-only (`workflow_dispatch`) on `xcode-27`; version resolves from `inputs.version`, then `Info.plist.in`, then `MARKETING_VERSION`.
+- **Apostrophe safety:** Always double-quote `"Laplace's Box"` / `"Laplace's Box.app"` in shell, YAML `run:` blocks, and `-D` dmgbuild defines; quote it in `.pbxproj` values.
+
+### Public `README.md` Requirements
+
+- Centered `256x256` app icon.
+- **Showcase:** exactly **5 dark-mode, studio-framed screenshots** captured from the deterministic seeded demo (`--demo-mode --demo-dark`, plus `--demo-settings` for the Settings shot), each with a **concise in-image pill caption**.
+- Explicit AI model disclosure.
+- Gatekeeper note for ad-hoc builds: `xattr -dr com.apple.quarantine "/Applications/Laplace's Box.app"` or System Settings → Privacy & Security → Open Anyway.
 
 ---
 
 ## 3. Skill Routing
 
-Route specialized work to the corresponding skills in this precedence order:
-
 | Domain | Required Skills | Notes |
 | --- | --- | --- |
-| App workflow, scaffolding, layout grid & design system | `new-mac-app`, `mac-design`, `layout-grid`, `design-system`, `build-and-verify` | BAMA baseline for macOS structure and layout grids. |
-| Liquid Glass & glass morphing | `liquid-glass`, `liquid-glass-motion` | Overrides `mac-design` and `swiftui-expert-skill` for Liquid Glass APIs and morphing. |
-| Non-glass animations & native springs | `apple-motion-feel` | Use for native spring tuning and gesture-driven motion. |
-| SwiftUI code, scenes & view performance | `swiftui-expert-skill` | Use `swift-swiftui` for macOS AppKit bridges and `performance` for CPU, memory, and energy profiling. |
-| Deep macOS OS integrations | `os-integrations` | Floating panels, global hotkeys, menu bar items, Accessibility, and login items. |
-| Concurrency & SwiftData | `swift-concurrency-pro`, `swiftdata-pro` | Follow Swift 6 isolation strictly; keep Laplace's Box shelf items in memory (do NOT introduce SwiftData). |
-| Unit testing & test architecture | `swift-testing-expert` | Use `@Test`, parameterized `@Test(arguments:)`, `#expect`/`#require`, and parallel-safe isolation. Only `import Testing` in test targets—never in app targets. Skip live AppKit UI, WindowServer, and OS-hook code in unit tests. |
+| App workflow, scaffolding, layout grid & design system | `new-mac-app`, `mac-design`, `layout-grid`, `design-system`, `build-and-verify` | BAMA baseline for macOS structure and layout. |
+| Liquid Glass & glass morphing | `liquid-glass`, `liquid-glass-motion` | Overrides `mac-design` / `swiftui-expert-skill` for glass. |
+| Non-glass animations & native springs | `apple-motion-feel` | Spring tuning and gesture-driven motion. |
+| SwiftUI code, scenes & view performance | `swiftui-expert-skill` | `swift-swiftui` for AppKit bridges; `performance` for CPU/memory/energy. |
+| Deep macOS OS integrations | `os-integrations` | Panels, hotkeys, menu bar, Accessibility, login items. |
+| Concurrency | `swift-concurrency-pro` | Strict Swift 6 isolation; never paper over races with `@unchecked Sendable`. |
+| Unit testing | `swift-testing-expert` | `@Test`, `@Test(arguments:)`, `#expect`/`#require`, parallel-safe isolation. `import Testing` only in `DropiTests/`. Skip live AppKit UI, WindowServer, and OS hooks in unit tests. |
+
+Milestone prompts may explicitly skip skills; honor those skips.
 
 ---
 
-## 4. License Allowlist & Attribution
+## 4. License & Attribution
 
-- **Preferred Dependency Licenses:** MIT, Apache 2.0, BSD-2-Clause, and BSD-3-Clause.
-- Avoid introducing copyleft-incompatible or restrictive third-party dependencies.
-- Maintain `THIRD_PARTY_LICENSES.md` whenever third-party code or assets are added, and always preserve upstream copyright notices and attribution (including upstream Dropi/Dropshelf attribution under `LICENSE`).
+- **Project license:** GNU GPL v3.0 (`LICENSE`), inherited from upstream Dropi/Dropshelf. Preserve all upstream copyright notices, attribution, and GPLv3 §5 modification notices.
+- **Dependency/tooling allowlist:** MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause (permissive, GPLv3-compatible). Avoid incompatible or restrictive licenses.
+- Update `THIRD_PARTY_LICENSES.md` whenever third-party code, tooling, or assets are added.
 
 ---
 
 ## 5. Standard Verification Commands
 
-When builds and tests are enabled for a milestone (never bypass an explicit milestone gate that skips builds), verify with:
+Run only when the milestone gate enables builds (never bypass an explicit skip-build gate). Batch all edits first, then build as few times as possible.
 
 ```bash
-# 1. Unit tests
+# 1. Unit tests (XCTest + Swift Testing)
 xcodebuild test -project Dropi.xcodeproj -scheme Dropi -destination 'platform=macOS,arch=arm64'
 
-# 2. Release arm64 build
-xcodebuild -project Dropi.xcodeproj -scheme Dropi -configuration Release -arch arm64 build
+# 2. Release arm64 build into a disposable derived-data dir
+xcodebuild build -project Dropi.xcodeproj -scheme Dropi -configuration Release \
+  -derivedDataPath /tmp/lb-dd ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO
+APP="/tmp/lb-dd/Build/Products/Release/Laplace's Box.app"
+/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist"   # 1.0.1
+lipo -info "$APP/Contents/MacOS/Laplace's Box"                                             # arm64
 
 # 3. Ad-hoc sign & strict verification
-codesign --force --deep --sign - "build/Laplace's Box.app"
-codesign --verify --deep --strict "build/Laplace's Box.app"
+codesign --force --deep --sign - "$APP"
+codesign --verify --deep --strict "$APP"
 
-# 4. DMG packaging
+# 4. DMG packaging (venv with dmgbuild + Pillow, outside the repo)
+python scripts/dmg/generate_background.py --output-dir /tmp/lb-bg --app-name "Laplace's Box" --tiff
 dmgbuild -s scripts/dmg/dmgbuild_settings.py \
-  -D app_path="build/Laplace's Box.app" \
-  -D app_name="Laplace's Box" \
-  "Laplace's Box" build/Laplaces-Box-1.0.1-arm64.dmg
+  -D app_path="$APP" -D app_name="Laplace's Box" -D background_path=/tmp/lb-bg/background.tiff \
+  "Laplace's Box" /tmp/lb-dmg/Laplaces-Box-1.0.1-arm64.dmg
 ```
+
+Never leave build folders, `.dmg` files, `__pycache__`, or venvs inside the repository.
 
 ---
 
 ## 6. Stop & Escalation Triggers
 
-Stop immediately and report to the user if any of the following occurs:
+Stop immediately and report to the user if:
 
-1. **Code-Signing Failure:** Never bypass, silence, or weaken `codesign --verify --deep --strict` checks.
-2. **Global Drag Monitor Rewrite:** Never rewrite the working `GlobalDragMonitor` / `CGEventTap` pipeline without an explicit user request.
-3. **OS / SDK Blocker:** Stop and report if a macOS 27 / Xcode 27 SDK constraint or OS behavior requires architectural re-scoping.
-4. **Work Log Leakage:** **Never** stage or commit `/.llm-work-log.md`. It must remain git-ignored and local-only.
+1. **Code-signing failure** — never bypass, silence, or weaken `codesign --verify --deep --strict`.
+2. **Global drag monitor rewrite** — never rewrite the working `GlobalDragMonitor` / `CGEventTap` pipeline without an explicit request.
+3. **OS / SDK blocker** — a macOS 27 / Xcode 27 constraint requires architectural re-scoping.
+4. **Work log leakage** — **never** stage or commit `/.llm-work-log.md`; it stays git-ignored and local-only.
+5. **Wrong project** — the Line-1 `PROJECT_ID` tripwire above does not match.
 
 ---
 
 ## 7. Local Work Log Schema (`/.llm-work-log.md`)
 
-Track every completed milestone in the repo-root `/.llm-work-log.md` (listed in `.gitignore`, never committed) using this exact Markdown table schema:
+Append one row per completed milestone to repo-root `/.llm-work-log.md` (git-ignored, never committed):
 
 ```markdown
 | Date | Milestone | Provider | Tier | Files Changed | Verification Run | Audited By | Open Risks |
