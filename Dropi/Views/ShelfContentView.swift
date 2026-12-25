@@ -116,7 +116,10 @@ struct ShelfContentView: View {
                             store: store,
                             style: settings.autoHideTabStyle,
                             palette: palette,
-                            glassNamespace: shelfGlassNamespace
+                            glassNamespace: shelfGlassNamespace,
+                            onRequestExpand: {
+                                ShelfManager.shared?.revealShelfFromAutoHide(id: store.id)
+                            }
                         )
                         .frame(width: geo.size.width, height: geo.size.height)
                         .allowsHitTesting(false)
@@ -159,6 +162,9 @@ struct ShelfContentView: View {
             rowHover.pruneHover(validItemIDs: Set(store.items.map(\.id)))
             rowHover.scheduleReconcile()
             onRequestResize(desiredShelfHeight)
+        }
+        .onChange(of: store.items.map(\.id)) { _, _ in
+            rowHover.scheduleReconcile()
         }
         .onChange(of: store.activeUndoBanner?.id) { _, _ in
             onRequestResize(desiredShelfHeight)
@@ -208,6 +214,18 @@ struct ShelfContentView: View {
                 rowHover.clearHover()
             }
         }
+        .onAppear {
+            dropHighlight.resolveReorderInsertionIndex = { [weak rowHover, weak store] windowPoint in
+                guard let rowHover, let store else { return nil }
+                return rowHover.resolveInsertionIndex(
+                    atWindowPoint: windowPoint,
+                    orderedItemIDs: store.items.map(\.id)
+                )
+            }
+        }
+        .onDisappear {
+            dropHighlight.resolveReorderInsertionIndex = nil
+        }
     }
 
     // MARK: - Full Shelf Body
@@ -228,6 +246,13 @@ struct ShelfContentView: View {
             if store.items.isEmpty {
                 VStack(spacing: 4) {
                     DropZoneView(isDropTargeted: dropHighlight.isDropTargeted, palette: palette)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityLabel(
+                            dropHighlight.isDropTargeted
+                                ? "Release to hold dropped items"
+                                : "Empty shelf drop zone"
+                        )
+                        .accessibilityHint("Drop files, folders, images, links, or text snippets here to hold them on this shelf.")
                         .transition(.opacity)
                     HStack {
                         Spacer()
@@ -262,6 +287,8 @@ struct ShelfContentView: View {
                                 .contentShape(Capsule())
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel("Paste from clipboard")
+                        .accessibilityHint("Adds clipboard contents to this shelf.")
                         .help("Paste clipboard items into this shelf")
                         Spacer()
                     }
@@ -287,6 +314,7 @@ struct ShelfContentView: View {
             Image(systemName: "arrow.uturn.backward.circle.fill")
                 .font(.system(size: 11.5, weight: .semibold))
                 .foregroundStyle(palette.secondaryTextColor)
+                .accessibilityHidden(true)
 
             Text(banner.message)
                 .font(.system(size: 11, weight: .medium))
@@ -327,6 +355,7 @@ struct ShelfContentView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Undo \(banner.message)")
+            .accessibilityHint("Restores the recently removed items to this shelf.")
             .help("Undo removal (⌘Z)")
 
             Button {
@@ -337,9 +366,11 @@ struct ShelfContentView: View {
                     .foregroundStyle(palette.tertiaryTextColor)
                     .frame(width: 18, height: 18)
                     .contentShape(Circle())
+                    .accessibilityHidden(true)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Dismiss undo banner")
+            .accessibilityHint("Hides this undo notice.")
             .help("Dismiss")
         }
         .padding(.horizontal, 8)
@@ -391,15 +422,18 @@ struct ShelfContentView: View {
                     .glassEffectID("closeButton", in: shelfGlassNamespace)
                     .glassEffectTransition(glassTransition)
                     .contentShape(Circle())
+                    .accessibilityHidden(true)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Close shelf")
+            .accessibilityHint("Closes this shelf and clears its contents.")
             .help("Close this shelf")
 
             HStack(spacing: 5) {
                 Image(systemName: "line.3.horizontal")
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(palette.tertiaryTextColor)
+                    .accessibilityHidden(true)
 
                 if store.isRenaming {
                     let fieldShape = RoundedRectangle(cornerRadius: 7, style: .continuous)
@@ -438,44 +472,58 @@ struct ShelfContentView: View {
                         .glassEffectID("shelfTitleField", in: shelfGlassNamespace)
                         .glassEffectTransition(glassTransition)
                         .accessibilityLabel("Shelf name")
+                        .accessibilityHint("Type a name for this shelf, press Return to save, or Escape to cancel.")
                 } else {
-                    Text(store.displayTitle)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(palette.primaryTextColor)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-
-                    if !store.items.isEmpty {
-                        Text(store.items.count == 1 ? "1 Item" : store.items.dropshelfSummaryLabel)
-                            .font(.system(size: 11, weight: .medium))
-                            .contentTransition(.numericText())
+                    HStack(spacing: 5) {
+                        Text(store.displayTitle)
+                            .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(palette.primaryTextColor)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background {
-                                Capsule()
-                                    .fill(reduceTransparency ? palette.controlFill : .clear)
-                            }
-                            .overlay {
-                                Capsule()
-                                    .strokeBorder(
-                                        reduceTransparency ? palette.borderColor : .clear,
-                                        lineWidth: 0.75
-                                    )
-                            }
-                            .glassEffect(
-                                reduceTransparency
-                                    ? .identity
-                                    : .regular.tint(palette.controlGlassTint),
-                                in: .capsule
-                            )
-                            .glassEffectID("itemCount", in: shelfGlassNamespace)
-                            .glassEffectTransition(glassTransition)
                             .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                    }
+                            .truncationMode(.tail)
 
-                    Spacer(minLength: 0)
+                        if !store.items.isEmpty {
+                            Text(store.items.count == 1 ? "1 Item" : store.items.dropshelfSummaryLabel)
+                                .font(.system(size: 11, weight: .medium))
+                                .contentTransition(.numericText())
+                                .foregroundStyle(palette.primaryTextColor)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background {
+                                    Capsule()
+                                        .fill(reduceTransparency ? palette.controlFill : .clear)
+                                }
+                                .overlay {
+                                    Capsule()
+                                        .strokeBorder(
+                                            reduceTransparency ? palette.borderColor : .clear,
+                                            lineWidth: 0.75
+                                        )
+                                }
+                                .glassEffect(
+                                    reduceTransparency
+                                        ? .identity
+                                        : .regular.tint(palette.controlGlassTint),
+                                    in: .capsule
+                                )
+                                .glassEffectID("itemCount", in: shelfGlassNamespace)
+                                .glassEffectTransition(glassTransition)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+
+                        Spacer(minLength: 0)
+                    }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(
+                        ShelfAccessibilityFormatter.shelfHeaderLabel(
+                            displayTitle: store.displayTitle,
+                            itemCount: store.items.count
+                        )
+                    )
+                    .accessibilityHint(ShelfAccessibilityFormatter.shelfHeaderHint)
+                    .accessibilityAction(named: Text("Rename Shelf")) {
+                        store.beginRenaming()
+                    }
                 }
             }
             .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
@@ -485,6 +533,7 @@ struct ShelfContentView: View {
                     WindowDragGesture {
                         store.beginRenaming()
                     }
+                    .accessibilityHidden(true)
                 }
             }
             .help(
@@ -524,9 +573,11 @@ struct ShelfContentView: View {
                     .glassEffectID("hideButton", in: shelfGlassNamespace)
                     .glassEffectTransition(glassTransition)
                     .contentShape(Circle())
+                    .accessibilityHidden(true)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Hide shelf")
+            .accessibilityHint("Hides this shelf from view without removing its items.")
             .help("Hide Shelf")
 
             Button {
@@ -566,11 +617,17 @@ struct ShelfContentView: View {
                     .glassEffectID("pinToggle", in: shelfGlassNamespace)
                     .glassEffectTransition(glassTransition)
                     .contentShape(Circle())
+                    .accessibilityHidden(true)
             }
             .buttonStyle(.plain)
             .animation(ShelfMotion.chrome(reduceMotion: reduceMotion), value: store.isPinned)
             .accessibilityLabel(store.isPinned ? "Unpin shelf" : "Pin shelf")
             .accessibilityValue(store.isPinned ? "Pinned" : "Unpinned")
+            .accessibilityHint(
+                store.isPinned
+                    ? "Shelf stays open when empty. Activate to unpin."
+                    : "Keeps this shelf open when empty."
+            )
             .help(
                 store.isPinned
                     ? "Pinned — stays open when empty (click to unpin)"
@@ -624,6 +681,17 @@ struct ShelfContentView: View {
                 .contentShape(Capsule())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(store.isAllSelected ? "Deselect all items" : "Select all items")
+            .accessibilityValue(
+                store.selectedIDs.isEmpty
+                    ? "None selected"
+                    : "\(store.selectedIDs.count) of \(store.items.count) selected"
+            )
+            .accessibilityHint(
+                store.isAllSelected
+                    ? "Clears the current selection."
+                    : "Selects all items in this shelf."
+            )
             .help(store.isAllSelected ? "Deselect all items" : "Select all items in this shelf")
 
             if !store.selectedIDs.isEmpty {
@@ -669,9 +737,15 @@ struct ShelfContentView: View {
                         .glassEffectID("copyButton", in: shelfGlassNamespace)
                         .glassEffectTransition(glassTransition)
                         .contentShape(Circle())
+                        .accessibilityHidden(true)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(store.selectedIDs.isEmpty ? "Copy all items" : "Copy selected items")
+                .accessibilityHint(
+                    store.selectedIDs.isEmpty
+                        ? "Copies all items in this shelf to the clipboard."
+                        : "Copies the selected items to the clipboard."
+                )
                 .help(store.selectedIDs.isEmpty ? "Copy all items" : "Copy selected items")
             }
         }
@@ -684,12 +758,24 @@ struct ShelfContentView: View {
     // MARK: - Listed Selectable Items
 
     private func itemListView(palette: ResolvedShelfPalette) -> some View {
-        ScrollView {
+        let itemCount = store.items.count
+        let indexByID = Dictionary(
+            uniqueKeysWithValues: store.items.enumerated().map { ($0.element.id, $0.offset) }
+        )
+        let reorderIndex = dropHighlight.reorderInsertionIndex
+
+        return ScrollView {
             LazyVStack(spacing: 4) {
                 ForEach(store.items) { item in
+                    let itemIndex = indexByID[item.id] ?? 0
+                    let showsIndicatorAbove = (reorderIndex == itemIndex)
+                    let showsIndicatorBelow = (itemIndex == itemCount - 1 && reorderIndex == itemCount)
+
                     ShelfItemRowView(
                         shelfID: store.id,
                         item: item,
+                        itemIndex: itemIndex,
+                        itemCount: itemCount,
                         theme: activeTheme,
                         palette: palette,
                         colorVariation: effectiveColorVariation,
@@ -698,8 +784,13 @@ struct ShelfContentView: View {
                         isAutoHidden: dropHighlight.isAutoHidden,
                         isSelected: store.selectedIDs.contains(item.id),
                         hasAnySelection: !store.selectedIDs.isEmpty,
+                        showsReorderIndicatorAbove: showsIndicatorAbove,
+                        showsReorderIndicatorBelow: showsIndicatorBelow,
                         resolveDragItems: {
                             store.itemsForRowDrag(initiatedOn: item)
+                        },
+                        resolveFilingItems: {
+                            store.filingTargetItems(forClickedItem: item)
                         },
                         onToggleCheckbox: {
                             store.toggleSelection(itemID: item.id)
@@ -721,6 +812,34 @@ struct ShelfContentView: View {
                         onRemove: {
                             store.remove(item)
                             onSelectionInteraction()
+                        },
+                        onMoveUp: {
+                            _ = store.moveItem(id: item.id, direction: .up)
+                            onSelectionInteraction()
+                        },
+                        onMoveDown: {
+                            _ = store.moveItem(id: item.id, direction: .down)
+                            onSelectionInteraction()
+                        },
+                        onFileItems: { targetIDs, folderURL, operation in
+                            if let manager = ShelfManager.shared {
+                                manager.fileItemsFromContextMenu(
+                                    shelfID: store.id,
+                                    targetItemIDs: targetIDs,
+                                    to: folderURL,
+                                    operation: operation
+                                )
+                            } else {
+                                AppSettings.shared.recordRecentFilingFolder(folderURL)
+                                store.fileItemsAsync(ids: targetIDs, to: folderURL, operation: operation)
+                            }
+                        },
+                        onChooseFilingFolder: { targetIDs, operation in
+                            ShelfManager.shared?.presentFilingFolderPicker(
+                                forShelfID: store.id,
+                                targetItemIDs: targetIDs,
+                                operation: operation
+                            )
                         },
                         onSelectAll: {
                             store.selectAll()
@@ -760,6 +879,7 @@ struct ShelfContentView: View {
 
     private func bottomDragBar(palette: ResolvedShelfPalette) -> some View {
         let count = store.items.count
+        let primaryCount = store.hasPartialSelection ? store.selectedIDs.count : count
         let primaryTitle = store.hasPartialSelection
             ? "Drag \(store.selectedIDs.count) Selected"
             : (count == 1 ? "Drag Item" : "Drag All (\(count))")
@@ -771,6 +891,10 @@ struct ShelfContentView: View {
             : (count == 1
                 ? "Drag item out · Hold ⌥ Option to copy"
                 : "Drag all \(count) items out as a stack · Hold ⌥ Option to copy")
+        let primaryAccessibilityLabel = ShelfAccessibilityFormatter.dragPillLabel(
+            itemCount: primaryCount,
+            isPartialSelection: store.hasPartialSelection
+        )
 
         return HStack(spacing: 6) {
             dragPill(
@@ -780,6 +904,7 @@ struct ShelfContentView: View {
                 isProminent: true,
                 glassID: "primaryDragPill",
                 helpText: primaryHelp,
+                accessibilityLabel: primaryAccessibilityLabel,
                 resolveItems: { store.hasPartialSelection ? store.selectedItems : store.items }
             )
 
@@ -791,6 +916,10 @@ struct ShelfContentView: View {
                     isProminent: false,
                     glassID: "secondaryDragPill",
                     helpText: "Drag all \(count) items as a stack · Hold ⌥ Option to copy",
+                    accessibilityLabel: ShelfAccessibilityFormatter.dragPillLabel(
+                        itemCount: count,
+                        isPartialSelection: false
+                    ),
                     resolveItems: { store.items }
                 )
                 .frame(width: 84)
@@ -808,6 +937,7 @@ struct ShelfContentView: View {
         isProminent: Bool,
         glassID: String,
         helpText: String,
+        accessibilityLabel: String,
         resolveItems: @escaping () -> [ShelfItem]
     ) -> some View {
         ShelfDragPillView(
@@ -819,6 +949,8 @@ struct ShelfContentView: View {
             glassID: glassID,
             glassNamespace: shelfGlassNamespace,
             helpText: helpText,
+            accessibilityLabel: accessibilityLabel,
+            accessibilityHint: ShelfAccessibilityFormatter.dragPillHint,
             resolveItems: resolveItems
         )
     }
@@ -833,6 +965,8 @@ private struct ShelfDragPillView: View {
     let glassID: String
     let glassNamespace: Namespace.ID
     let helpText: String
+    let accessibilityLabel: String
+    let accessibilityHint: String
     let resolveItems: () -> [ShelfItem]
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -844,10 +978,12 @@ private struct ShelfDragPillView: View {
         HStack(spacing: 5) {
             Image(systemName: symbol)
                 .font(.system(size: 11, weight: .semibold))
+                .accessibilityHidden(true)
             Text(title)
                 .font(.system(size: 11.5, weight: .semibold))
                 .contentTransition(.numericText())
                 .lineLimit(1)
+                .accessibilityHidden(true)
         }
         .foregroundStyle(isProminent ? palette.accentForegroundColor : palette.primaryTextColor)
         .frame(maxWidth: .infinity)
@@ -886,6 +1022,10 @@ private struct ShelfDragPillView: View {
                 shelfID: store.id,
                 resolveDragItems: resolveItems,
                 contextMenuItem: nil,
+                allowsInShelfReorder: false,
+                isAccessibilityElementEnabled: true,
+                accessibilityLabelText: accessibilityLabel,
+                accessibilityHintText: accessibilityHint,
                 onDragCompleted: { draggedIDs, adoptedPaths in
                     store.removeDraggedOut(draggedIDs, adoptedSourcePaths: adoptedPaths)
                 },

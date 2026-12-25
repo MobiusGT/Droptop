@@ -6,6 +6,7 @@ struct AutoHideTabView: View {
     let style: AutoHideTabStyle
     let palette: ResolvedShelfPalette
     let glassNamespace: Namespace.ID
+    var onRequestExpand: (() -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -22,6 +23,18 @@ struct AutoHideTabView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(
+            ShelfAccessibilityFormatter.autoHideTabLabel(
+                displayTitle: store.displayTitle,
+                itemCount: store.items.count
+            )
+        )
+        .accessibilityHint(ShelfAccessibilityFormatter.autoHideTabHint)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction {
+            onRequestExpand?()
+        }
         .animation(ShelfMotion.chrome(reduceMotion: reduceMotion), value: style)
         .animation(ShelfMotion.interactive(reduceMotion: reduceMotion), value: store.items.map(\.id))
     }

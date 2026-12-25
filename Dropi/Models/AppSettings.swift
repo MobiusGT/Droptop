@@ -83,6 +83,22 @@ final class AppSettings: ObservableObject {
             )
         }
     }
+    /// Recently used destination folder paths for right-click "Copy to…" / "Move to…" filing
+    /// (deduplicated, MRU-ordered, capped at 8 folders; never persisted during `--demo-mode`).
+    @Published var recentFilingFolderPaths: [String] {
+        didSet {
+            let normalized = ShelfRecentFoldersPolicy.normalize(recentFilingFolderPaths)
+            if normalized != recentFilingFolderPaths {
+                recentFilingFolderPaths = normalized
+                return
+            }
+            Self.saveRecentFilingFolderPaths(
+                normalized,
+                to: UserDefaults.standard,
+                isDemoMode: isDemoModePersistenceSuppressed
+            )
+        }
+    }
     @Published var shelfTheme: ShelfTheme {
         didSet {
             if !isApplyingEphemeralDemoOverrides {
@@ -187,6 +203,7 @@ final class AppSettings: ObservableObject {
         }
         fullscreenBlacklistBundleIDs = Self.resolveFullscreenBlacklistBundleIDs(in: defaults)
         shelfHideBehaviorMode = Self.resolveShelfHideBehaviorMode(in: defaults)
+        recentFilingFolderPaths = Self.resolveRecentFilingFolderPaths(in: defaults)
         if let rawTheme = defaults.string(forKey: Keys.shelfTheme),
            let parsedTheme = ShelfTheme(rawValue: rawTheme) {
             shelfTheme = parsedTheme
@@ -224,6 +241,26 @@ final class AppSettings: ObservableObject {
         let updated = FullscreenAppBlacklistPolicy.removing(bundleID, from: fullscreenBlacklistBundleIDs)
         if updated != fullscreenBlacklistBundleIDs {
             fullscreenBlacklistBundleIDs = updated
+        }
+    }
+
+    func recordRecentFilingFolder(_ url: URL) {
+        let updated = ShelfRecentFoldersPolicy.recording(url, into: recentFilingFolderPaths)
+        if updated != recentFilingFolderPaths {
+            recentFilingFolderPaths = updated
+        }
+    }
+
+    func recordRecentFilingFolderPath(_ path: String) {
+        let updated = ShelfRecentFoldersPolicy.recording(path, into: recentFilingFolderPaths)
+        if updated != recentFilingFolderPaths {
+            recentFilingFolderPaths = updated
+        }
+    }
+
+    func clearRecentFilingFolders() {
+        if !recentFilingFolderPaths.isEmpty {
+            recentFilingFolderPaths = []
         }
     }
 
@@ -371,6 +408,23 @@ final class AppSettings: ObservableObject {
         defaults.set(mode.rawValue, forKey: Keys.shelfHideBehaviorMode)
     }
 
+    nonisolated static func resolveRecentFilingFolderPaths(in defaults: UserDefaults) -> [String] {
+        let raw = defaults.stringArray(forKey: Keys.recentFilingFolderPaths) ?? []
+        return ShelfRecentFoldersPolicy.normalize(raw)
+    }
+
+    @discardableResult
+    nonisolated static func saveRecentFilingFolderPaths(
+        _ paths: [String],
+        to defaults: UserDefaults,
+        isDemoMode: Bool = false
+    ) -> [String] {
+        let normalized = ShelfRecentFoldersPolicy.normalize(paths)
+        guard !isDemoMode else { return normalized }
+        defaults.set(normalized, forKey: Keys.recentFilingFolderPaths)
+        return normalized
+    }
+
     static func resolveColorVariationLevel(in defaults: UserDefaults) -> ColorVariationLevel {
         if let rawVar = defaults.string(forKey: Keys.colorVariationLevel),
            let parsedVar = ColorVariationLevel(rawValue: rawVar) {
@@ -437,6 +491,7 @@ final class AppSettings: ObservableObject {
         nonisolated static let autoHideTabStyle = "autoHideTabStyle"
         nonisolated static let fullscreenBlacklistBundleIDs = "fullscreenBlacklistBundleIDs"
         nonisolated static let shelfHideBehaviorMode = "shelfHideBehaviorMode"
+        nonisolated static let recentFilingFolderPaths = "recentFilingFolderPaths"
         static let shelfTheme = "shelfTheme"
         static let colorVariationLevel = "colorVariationLevel"
         static let legacyVaryColors = "varyAdditionalShelfColors"

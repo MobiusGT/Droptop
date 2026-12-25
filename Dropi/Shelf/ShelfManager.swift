@@ -99,6 +99,7 @@ final class ShelfManager {
     private var spaceSettleWorkItem: DispatchWorkItem?
     private var blacklistFollowUpWorkItem: DispatchWorkItem?
     private(set) var suppressedDisplayIDs: Set<Int> = []
+    private var activeFilingPanelShelfIDs: Set<UUID> = []
     private var autoHideWatchdogTimer: Timer?
     private let closedShelvesUndoBuffer: ClosedShelvesUndoBuffer
     private var closedShelvesUndoExpirationTask: Task<Void, Never>?
@@ -243,6 +244,7 @@ final class ShelfManager {
         blacklistFollowUpWorkItem?.cancel()
         blacklistFollowUpWorkItem = nil
         suppressedDisplayIDs.removeAll()
+        activeFilingPanelShelfIDs.removeAll()
         if let observer = spaceChangeObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(observer)
             spaceChangeObserver = nil
@@ -269,6 +271,9 @@ final class ShelfManager {
             shelf.cancellables.removeAll()
             shelf.store.cancelAllMetadataTasks()
             ShelfQuickLookController.shared.purgeAnchors(forShelfID: shelf.id)
+            shelf.panel.dropContainerView.canReorderItems = nil
+            shelf.panel.dropContainerView.onReorderItemsDropped = nil
+            shelf.panel.dropContainerView.highlightState.resolveReorderInsertionIndex = nil
             shelf.panel.teardown()
         }
         shelves.removeAll()
@@ -1111,6 +1116,7 @@ final class ShelfManager {
                     && SelfDragState.sourceShelfID != shelf.id
                     && !ShelfQuickLookController.shared.isPreviewing(shelfID: shelf.id)
                     && !ShelfSharingCoordinator.shared.isInteractionActive(forShelfID: shelf.id)
+                    && !activeFilingPanelShelfIDs.contains(shelf.id)
 
                 if canReplayEdgeSlide {
                     slideInShelfFromEdge(shelf, animated: true, scheduleAutoHideAfterReveal: false)
@@ -1315,7 +1321,8 @@ final class ShelfManager {
                   !shelf.isDropTargeted,
                   SelfDragState.sourceShelfID != shelf.id,
                   !ShelfQuickLookController.shared.isPreviewing(shelfID: shelf.id),
-                  !ShelfSharingCoordinator.shared.isInteractionActive(forShelfID: shelf.id) else {
+                  !ShelfSharingCoordinator.shared.isInteractionActive(forShelfID: shelf.id),
+                  !activeFilingPanelShelfIDs.contains(shelf.id) else {
                 continue
             }
 
@@ -1483,6 +1490,75 @@ final class ShelfManager {
         }
     }
 
+    func revealShelfFromAutoHide(id: UUID) {
+        guard let shelf = shelves.first(where: { $0.id == id && !$0.isDismissing }) else { return }
+        revealShelfFromAutoHide(shelf)
+    }
+
+    /// Executes right-click `Copy to…` / `Move to…` into `destinationURL` while recording the folder
+    /// into MRU recent filing folders.
+    func fileItemsFromContextMenu(
+        shelfID: UUID,
+        targetItemIDs: Set<UUID>,
+        to destinationURL: URL,
+        operation: ShelfFilingOperation
+    ) {
+        guard !targetItemIDs.isEmpty else { return }
+        AppSettings.shared.recordRecentFilingFolder(destinationURL)
+        guard let shelf = shelves.first(where: { $0.id == shelfID && !$0.isDismissing }) else { return }
+        shelf.store.fileItemsAsync(
+            ids: targetItemIDs,
+            to: destinationURL,
+            operation: operation
+        )
+    }
+
+    /// Presents a directory-only `NSOpenPanel` cleanly above floating shelves while keeping
+    /// Auto-Hide paused until the user picks a folder or cancels.
+    func presentFilingFolderPicker(
+        forShelfID shelfID: UUID,
+        targetItemIDs: Set<UUID>,
+        operation: ShelfFilingOperation
+    ) {
+        guard !targetItemIDs.isEmpty,
+              let shelf = shelves.first(where: { $0.id == shelfID && !$0.isDismissing }) else {
+            return
+        }
+        activeFilingPanelShelfIDs.insert(shelfID)
+        shelf.pendingAutoHideTask?.cancel()
+        shelf.pendingAutoHideTask = nil
+
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let panel = NSOpenPanel()
+            panel.canChooseFiles = false
+            panel.canChooseDirectories = true
+            panel.allowsMultipleSelection = false
+            panel.canCreateDirectories = true
+            panel.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
+            panel.prompt = (operation == .move) ? "Move Here" : "Copy Here"
+            let noun = targetItemIDs.count == 1 ? "item" : "\(targetItemIDs.count) items"
+            panel.message = (operation == .move)
+                ? "Choose a destination folder to move \(noun)."
+                : "Choose a destination folder to copy \(noun)."
+
+            NSApp.activate()
+            panel.begin { [weak self] response in
+                guard let self else { return }
+                self.activeFilingPanelShelfIDs.remove(shelfID)
+                if response == .OK, let folderURL = panel.url {
+                    self.fileItemsFromContextMenu(
+                        shelfID: shelfID,
+                        targetItemIDs: targetItemIDs,
+                        to: folderURL,
+                        operation: operation
+                    )
+                }
+                self.reconcileAutoHideForExpandedShelves()
+            }
+        }
+    }
+
     func revealShelfFromAutoHide(_ shelf: ShelfInstance) {
         shelf.pendingAutoHideTask?.cancel()
         shelf.pendingAutoHideTask = nil
@@ -1554,7 +1630,8 @@ final class ShelfManager {
               !shelf.openedTemporarilyForDrag,
               SelfDragState.sourceShelfID != shelf.id,
               !ShelfQuickLookController.shared.isPreviewing(shelfID: shelf.id),
-              !ShelfSharingCoordinator.shared.isInteractionActive(forShelfID: shelf.id) else {
+              !ShelfSharingCoordinator.shared.isInteractionActive(forShelfID: shelf.id),
+              !activeFilingPanelShelfIDs.contains(shelf.id) else {
             updateAutoHideWatchdog()
             return
         }
@@ -2079,6 +2156,18 @@ final class ShelfManager {
             }
             self.handleItemsDropped(items, into: shelf)
         }
+        panel.dropContainerView.canReorderItems = { [weak shelf] ids, targetIndex in
+            guard let shelf else { return false }
+            return ShelfReorderPolicy.wouldChangeOrder(
+                shelf.store.items.map(\.id),
+                movingIDs: ids,
+                toInsertionIndex: targetIndex
+            )
+        }
+        panel.dropContainerView.onReorderItemsDropped = { [weak shelf] ids, targetIndex in
+            guard let shelf else { return }
+            _ = shelf.store.reorderItems(ids: ids, toIndex: targetIndex)
+        }
         panel.dropContainerView.onDraggingSessionEnded = { [weak self, weak shelf] in
             guard let self, let shelf else { return }
             if shelf.openedTemporarilyForDrag && shelf.store.items.isEmpty {
@@ -2358,6 +2447,10 @@ final class ShelfManager {
                 shelf.store.cancelAllMetadataTasks()
                 ShelfQuickLookController.shared.purgeAnchors(forShelfID: shelf.id)
                 ShelfSharingCoordinator.shared.clearState(forShelfID: shelf.id)
+                self.activeFilingPanelShelfIDs.remove(shelf.id)
+                shelf.panel.dropContainerView.canReorderItems = nil
+                shelf.panel.dropContainerView.onReorderItemsDropped = nil
+                shelf.panel.dropContainerView.highlightState.resolveReorderInsertionIndex = nil
                 shelf.panel.teardown()
                 shelf.store.cleanupStagingDirectory()
                 ShelfStore.pruneRetained()

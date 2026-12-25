@@ -634,9 +634,143 @@ final class ShelfStore: ObservableObject, Identifiable {
 
         if !recordUndo {
             for entry in removedEntries {
-                cleanupTemporaryFile(for: entry.item)
+                cleanupTemporaryFile(for: entry.item, synchronous: synchronousCleanup)
             }
         }
+    }
+
+    // MARK: - In-Shelf Reordering & Right-Click Filing
+
+    /// Reorders the items in `ids` (preserving their relative order) to insertion gap `targetIndex`
+    /// (`0...items.count`), preserving `selectedIDs`, `anchorSelectionID`, and `customTitle`.
+    @discardableResult
+    func reorderItems(ids: Set<UUID>, toIndex targetIndex: Int) -> Bool {
+        let currentIDs = items.map(\.id)
+        let nextIDs = ShelfReorderPolicy.reorderedIDs(
+            currentIDs,
+            movingIDs: ids,
+            toInsertionIndex: targetIndex
+        )
+        guard nextIDs != currentIDs else { return false }
+
+        let itemsByID = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
+        items = nextIDs.compactMap { itemsByID[$0] }
+        return true
+    }
+
+    /// Moves a single item one slot `.up` or `.down` (for accessible VoiceOver actions and keyboard),
+    /// preserving `selectedIDs`, `anchorSelectionID`, and `customTitle`.
+    @discardableResult
+    func moveItem(id: UUID, direction: ShelfItemMoveDirection) -> Bool {
+        let currentIDs = items.map(\.id)
+        let nextIDs = ShelfReorderPolicy.steppedIDs(
+            currentIDs,
+            id: id,
+            direction: direction
+        )
+        guard nextIDs != currentIDs else { return false }
+
+        let itemsByID = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
+        items = nextIDs.compactMap { itemsByID[$0] }
+        return true
+    }
+
+    /// Resolves file-backed items targeted by right-click `Copy to…` / `Move to…` / `Open With`:
+    /// all selected file-backed items (in shelf order) when `item` belongs to a multi-selection,
+    /// or `[item]` when `item` is file-backed.
+    func filingTargetItems(forClickedItem item: ShelfItem) -> [ShelfItem] {
+        let targetIDs = ShelfFilingPolicy.targetItemIDsForContextAction(
+            clickedItemID: item.id,
+            orderedItemIDs: items.map(\.id),
+            selectedIDs: selectedIDs
+        )
+        let idSet = Set(targetIDs)
+        return items.filter { idSet.contains($0.id) && $0.fileURL != nil }
+    }
+
+    /// Synchronously executes `Copy to…` or `Move to…` into `destinationDirectory`, removing
+    /// successfully moved items from the shelf and safely cleaning up unretained temporary copies.
+    @discardableResult
+    func fileItems(
+        ids: Set<UUID>,
+        to destinationDirectory: URL,
+        operation: ShelfFilingOperation,
+        synchronousCleanup: Bool = false
+    ) -> ShelfFilingOutcome {
+        let prepared = filingDescriptors(for: ids)
+        let outcome = ShelfFilingPolicy.execute(
+            operation: operation,
+            items: prepared.descriptors,
+            to: destinationDirectory,
+            skippedItemIDs: prepared.skippedIDs
+        )
+        applyFilingOutcome(outcome, synchronousCleanup: synchronousCleanup)
+        return outcome
+    }
+
+    /// Runs `Copy to…` or `Move to…` off `@MainActor` so large files or cross-volume copies
+    /// never block the UI, then updates shelf state and temporary-file cleanup on `@MainActor`.
+    func fileItemsAsync(
+        ids: Set<UUID>,
+        to destinationDirectory: URL,
+        operation: ShelfFilingOperation,
+        onComplete: (@MainActor (ShelfFilingOutcome) -> Void)? = nil
+    ) {
+        let prepared = filingDescriptors(for: ids)
+        guard !prepared.descriptors.isEmpty else {
+            let emptyOutcome = ShelfFilingOutcome(
+                operation: operation,
+                destinationDirectory: destinationDirectory.standardizedFileURL,
+                filedItemIDs: [],
+                destinationURLs: [],
+                skippedItemIDs: prepared.skippedIDs,
+                failedItemIDs: []
+            )
+            onComplete?(emptyOutcome)
+            return
+        }
+
+        let descriptors = prepared.descriptors
+        let skippedIDs = prepared.skippedIDs
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let outcome = ShelfFilingPolicy.execute(
+                operation: operation,
+                items: descriptors,
+                to: destinationDirectory,
+                skippedItemIDs: skippedIDs
+            )
+            await MainActor.run { [weak self] in
+                self?.applyFilingOutcome(outcome, synchronousCleanup: false)
+                onComplete?(outcome)
+            }
+        }
+    }
+
+    private func filingDescriptors(
+        for ids: Set<UUID>
+    ) -> (descriptors: [ShelfFilingItemDescriptor], skippedIDs: [UUID]) {
+        var descriptors: [ShelfFilingItemDescriptor] = []
+        var skippedIDs: [UUID] = []
+        for item in items where ids.contains(item.id) {
+            if let descriptor = item.filingItemDescriptor {
+                descriptors.append(descriptor)
+            } else {
+                skippedIDs.append(item.id)
+            }
+        }
+        return (descriptors, skippedIDs)
+    }
+
+    private func applyFilingOutcome(_ outcome: ShelfFilingOutcome, synchronousCleanup: Bool) {
+        guard !outcome.shouldRemoveFromShelfIDs.isEmpty else { return }
+        // Do not record undo for Move: original paths no longer exist and moved staged copies
+        // should be cleaned up immediately (unless retained by clipboard or an external drag).
+        removeByIDs(
+            outcome.shouldRemoveFromShelfIDs,
+            cleanupTemporaryFiles: true,
+            recordUndo: false,
+            synchronousCleanup: synchronousCleanup
+        )
     }
 
     /// Restores the most recent non-expired removal snapshot at its exact original indices,
@@ -887,7 +1021,7 @@ final class ShelfStore: ObservableObject, Identifiable {
         highlightedItemID = nil
         items.removeAll()
         for item in removed {
-            cleanupTemporaryFile(for: item)
+            cleanupTemporaryFile(for: item, synchronous: synchronousCleanup)
         }
     }
 
@@ -1166,7 +1300,7 @@ final class ShelfStore: ObservableObject, Identifiable {
         metadataTasks[itemID] = (token: token, task: task)
     }
 
-    private func cleanupTemporaryFile(for item: ShelfItem) {
+    private func cleanupTemporaryFile(for item: ShelfItem, synchronous: Bool = false) {
         guard let tempURL = item.temporaryFileURL else { return }
         let canonical = Self.canonicalURL(tempURL)
         guard !Self.isRetainedTemporaryURL(canonical),
@@ -1176,9 +1310,15 @@ final class ShelfStore: ObservableObject, Identifiable {
         }
 
         let stagingCanonical = Self.canonicalURL(stagingDirectory)
+        guard ShelfRemovalUndoPolicy.isSafelyInsideStagingDirectory(
+            canonical,
+            stagingDirectory: stagingCanonical
+        ) else {
+            return
+        }
         let stagingPrefix = stagingCanonical.path.hasSuffix("/") ? stagingCanonical.path : stagingCanonical.path + "/"
 
-        Self.cleanupQueue.async {
+        let work: @Sendable () -> Void = {
             let fm = FileManager.default
             try? fm.removeItem(at: canonical)
 
@@ -1189,6 +1329,12 @@ final class ShelfStore: ObservableObject, Identifiable {
                remaining.isEmpty {
                 try? fm.removeItem(at: parent)
             }
+        }
+
+        if synchronous {
+            work()
+        } else {
+            Self.cleanupQueue.async(execute: work)
         }
     }
 }

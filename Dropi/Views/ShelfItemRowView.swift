@@ -84,6 +84,62 @@ final class ShelfRowHoverCoordinator: ObservableObject {
             hoveredItemID = nil
         }
     }
+
+    /// Maps a window-space drag location to a live insertion gap index (`0...orderedItemIDs.count`)
+    /// using the currently mounted row views' live window-space geometry (scroll-offset accurate).
+    func resolveInsertionIndex(
+        atWindowPoint windowPoint: NSPoint,
+        orderedItemIDs: [UUID]
+    ) -> Int? {
+        guard !orderedItemIDs.isEmpty else { return nil }
+
+        var visibleRows: [(index: Int, frameInWindow: NSRect, view: ShelfRowHoverTrackerNSView)] = []
+        visibleRows.reserveCapacity(orderedItemIDs.count)
+
+        for (index, itemID) in orderedItemIDs.enumerated() {
+            guard let view = rowViews[itemID]?.view,
+                  let window = view.window,
+                  window.isVisible else {
+                continue
+            }
+            let visibleBounds = view.bounds.intersection(view.visibleRect)
+            guard !visibleBounds.isNull, !visibleBounds.isEmpty,
+                  visibleBounds.width >= 2, visibleBounds.height >= 2 else {
+                continue
+            }
+            let frameInWindow = view.convert(view.bounds, to: nil)
+            visibleRows.append((index: index, frameInWindow: frameInWindow, view: view))
+        }
+
+        guard !visibleRows.isEmpty else { return nil }
+
+        let listBoundsInWindow: NSRect
+        if let scrollView = visibleRows.first?.view.enclosingScrollView {
+            listBoundsInWindow = scrollView.convert(scrollView.bounds, to: nil)
+        } else {
+            var union = visibleRows[0].frameInWindow
+            for row in visibleRows.dropFirst() {
+                union = union.union(row.frameInWindow)
+            }
+            listBoundsInWindow = union.insetBy(dx: -8, dy: -12)
+        }
+
+        guard listBoundsInWindow.contains(windowPoint) else {
+            return nil
+        }
+
+        let midYs = visibleRows.map { $0.frameInWindow.midY }
+        let localGap = ShelfReorderPolicy.insertionIndex(
+            forPointerY: windowPoint.y,
+            rowMidYs: midYs,
+            isYIncreasingDownward: false
+        )
+
+        if localGap < visibleRows.count {
+            return visibleRows[localGap].index
+        }
+        return visibleRows[visibleRows.count - 1].index + 1
+    }
 }
 
 /// Zero-hit-testing AppKit view spanning a full row (`[Checkbox | Body | Eye + X]`)
@@ -115,6 +171,10 @@ final class ShelfRowHoverTrackerNSView: NSView {
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         nil
+    }
+
+    override func isAccessibilityElement() -> Bool {
+        false
     }
 
     func configure(itemID: UUID, coordinator: ShelfRowHoverCoordinator) {
@@ -201,6 +261,8 @@ final class ShelfRowHoverTrackerNSView: NSView {
 struct ShelfItemRowView: View {
     let shelfID: UUID
     let item: ShelfItem
+    let itemIndex: Int
+    let itemCount: Int
     let theme: ShelfTheme
     let palette: ResolvedShelfPalette
     let colorVariation: ShelfColorVariation
@@ -209,12 +271,19 @@ struct ShelfItemRowView: View {
     let isAutoHidden: Bool
     let isSelected: Bool
     let hasAnySelection: Bool
+    let showsReorderIndicatorAbove: Bool
+    let showsReorderIndicatorBelow: Bool
     let resolveDragItems: () -> [ShelfItem]
+    let resolveFilingItems: () -> [ShelfItem]
     let onToggleCheckbox: () -> Void
     let onTapRow: (Bool, Bool) -> Void
     let onDragCompleted: (Set<UUID>, Set<String>) -> Void
     let onQuickLook: () -> Void
     let onRemove: () -> Void
+    let onMoveUp: () -> Void
+    let onMoveDown: () -> Void
+    let onFileItems: (Set<UUID>, URL, ShelfFilingOperation) -> Void
+    let onChooseFilingFolder: (Set<UUID>, ShelfFilingOperation) -> Void
     let onSelectAll: () -> Void
     let onCopySelection: () -> Void
     let onClearShelf: () -> Void
@@ -222,6 +291,23 @@ struct ShelfItemRowView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var nameAvailableWidth: CGFloat = 0
+
+    private var canMoveUp: Bool {
+        ShelfReorderPolicy.canMove(itemIndex: itemIndex, itemCount: itemCount, direction: .up)
+    }
+
+    private var canMoveDown: Bool {
+        ShelfReorderPolicy.canMove(itemIndex: itemIndex, itemCount: itemCount, direction: .down)
+    }
+
+    private var rowAccessibilityLabel: String {
+        ShelfAccessibilityFormatter.rowLabel(
+            displayName: item.displayName,
+            subtitle: item.subtitle,
+            kindLabel: item.accessibilityKindLabel,
+            isSelected: isSelected
+        )
+    }
 
     private var isRowHovered: Bool {
         // `DemoScenePresentation.forcedHoverItemID` is only ever set by `--demo-scene=overview`.
@@ -252,8 +338,11 @@ struct ShelfItemRowView: View {
                             FilenameTooltipController.shared.hide(forToken: item.id)
                         }
                     }
+                    .accessibilityHidden(true)
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(isSelected ? "Deselect \(item.displayName)" : "Select \(item.displayName)")
+            .accessibilityHint("Toggles selection for this item.")
             .help(isSelected ? "Deselect item" : "Select item")
 
             HStack(spacing: 8) {
@@ -267,7 +356,9 @@ struct ShelfItemRowView: View {
                     .background {
                         ShelfItemIconAnchor(shelfID: shelfID, itemID: item.id)
                             .allowsHitTesting(false)
+                            .accessibilityHidden(true)
                     }
+                    .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(item.displayName)
@@ -312,6 +403,8 @@ struct ShelfItemRowView: View {
                     shelfID: shelfID,
                     resolveDragItems: resolveDragItems,
                     contextMenuItem: item,
+                    allowsInShelfReorder: true,
+                    isAccessibilityElementEnabled: false,
                     onDragCompleted: onDragCompleted,
                     onTap: onTapRow,
                     onDoubleClick: { item.openItem() },
@@ -324,6 +417,7 @@ struct ShelfItemRowView: View {
                         handleBodyHover(hovering, shelfScreenRect: shelfRect)
                     }
                 )
+                .accessibilityHidden(true)
             }
 
             // Permanently reserved width for Quick Look + Remove eliminates hover text spasm completely
@@ -339,9 +433,11 @@ struct ShelfItemRowView: View {
                                 FilenameTooltipController.shared.hide(forToken: item.id)
                             }
                         }
+                        .accessibilityHidden(true)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Quick Look \(item.displayName)")
+                .accessibilityHint("Previews this item with Quick Look.")
                 .help("Quick Look")
 
                 Button(action: onRemove) {
@@ -355,9 +451,11 @@ struct ShelfItemRowView: View {
                                 FilenameTooltipController.shared.hide(forToken: item.id)
                             }
                         }
+                        .accessibilityHidden(true)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Remove \(item.displayName)")
+                .accessibilityHint("Removes this item from the shelf.")
                 .help("Remove from shelf")
             }
             .opacity(isRowHovered ? 1.0 : 0.0)
@@ -372,12 +470,23 @@ struct ShelfItemRowView: View {
                     .fill(rowBackgroundColor)
                 ShelfRowHoverTracker(itemID: item.id, coordinator: hoverCoordinator)
                     .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             }
         }
         .overlay {
             RoundedRectangle(cornerRadius: 9, style: .continuous)
                 .strokeBorder(rowBorderColor, lineWidth: isSelected ? 1.15 : 0.75)
                 .allowsHitTesting(false)
+        }
+        .overlay(alignment: .top) {
+            reorderInsertionIndicator
+                .opacity(showsReorderIndicatorAbove ? 1.0 : 0.0)
+                .offset(y: -3)
+        }
+        .overlay(alignment: .bottom) {
+            reorderInsertionIndicator
+                .opacity(showsReorderIndicatorBelow ? 1.0 : 0.0)
+                .offset(y: 3)
         }
         .scaleEffect(isRowHovered && !reduceMotion ? 1.01 : 1.0)
         .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
@@ -386,16 +495,51 @@ struct ShelfItemRowView: View {
                 shelfID: shelfID,
                 item: item,
                 isAutoHidden: isAutoHidden,
+                resolveFilingItems: resolveFilingItems,
                 onQuickLook: onQuickLook,
                 onRemove: onRemove,
-                onSelectAll: onSelectAll
+                onSelectAll: onSelectAll,
+                onFileItems: onFileItems,
+                onChooseFilingFolder: onChooseFilingFolder
             )
+            .accessibilityHidden(true)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(rowAccessibilityLabel)
+        .accessibilityHint(ShelfAccessibilityFormatter.rowHint(canOpen: item.canOpen))
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityAction(named: Text("Quick Look"), onQuickLook)
+        .accessibilityAction(named: Text(isSelected ? "Deselect" : "Select"), onToggleCheckbox)
+        .accessibilityAction(named: Text("Remove"), onRemove)
+        .accessibilityActions {
+            if canMoveUp {
+                Button("Move Up", action: onMoveUp)
+            }
+            if canMoveDown {
+                Button("Move Down", action: onMoveDown)
+            }
         }
         .animation(ShelfMotion.hover(reduceMotion: reduceMotion), value: isRowHovered)
         .animation(ShelfMotion.hover(reduceMotion: reduceMotion), value: isSelected)
+        .animation(ShelfMotion.hover(reduceMotion: reduceMotion), value: showsReorderIndicatorAbove)
+        .animation(ShelfMotion.hover(reduceMotion: reduceMotion), value: showsReorderIndicatorBelow)
         .onDisappear {
             FilenameTooltipController.shared.hide(forToken: item.id)
         }
+    }
+
+    private var reorderInsertionIndicator: some View {
+        HStack(spacing: 0) {
+            Circle()
+                .fill(palette.accentColor)
+                .frame(width: 5, height: 5)
+            Capsule()
+                .fill(palette.accentColor)
+                .frame(height: 2)
+        }
+        .padding(.horizontal, 4)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
     private var rowBorderColor: Color {
@@ -496,16 +640,20 @@ struct ShelfItemRowView: View {
 }
 
 /// Topmost context-menu-only AppKit overlay for a shelf row so right-click and Control+Click
-/// anywhere on the row open one unified, duplicate-free `NSMenu` (with Reveal in Finder,
-/// Copy Path, async off-`@MainActor` Compress as ZIP, and native Share / AirDrop…) while
-/// returning `nil` from `hitTest(_:)` for all left-clicks, drags, hovers, and button taps.
+/// anywhere on the row open one unified, duplicate-free `NSMenu` (with Open With, Copy to… /
+/// Move to… recent folders, Reveal in Finder, Copy Path, async off-`@MainActor` Compress as ZIP,
+/// and native Share / AirDrop…) while returning `nil` from `hitTest(_:)` for all left-clicks,
+/// drags, hovers, and button taps.
 private struct ShelfItemContextMenuOverlay: NSViewRepresentable {
     let shelfID: UUID
     let item: ShelfItem
     let isAutoHidden: Bool
+    let resolveFilingItems: () -> [ShelfItem]
     let onQuickLook: () -> Void
     let onRemove: () -> Void
     let onSelectAll: () -> Void
+    let onFileItems: (Set<UUID>, URL, ShelfFilingOperation) -> Void
+    let onChooseFilingFolder: (Set<UUID>, ShelfFilingOperation) -> Void
 
     func makeNSView(context: Context) -> ShelfItemContextMenuOverlayNSView {
         ShelfItemContextMenuOverlayNSView()
@@ -515,9 +663,12 @@ private struct ShelfItemContextMenuOverlay: NSViewRepresentable {
         nsView.shelfID = shelfID
         nsView.item = item
         nsView.isAutoHidden = isAutoHidden
+        nsView.resolveFilingItems = resolveFilingItems
         nsView.onQuickLook = onQuickLook
         nsView.onRemove = onRemove
         nsView.onSelectAll = onSelectAll
+        nsView.onFileItems = onFileItems
+        nsView.onChooseFilingFolder = onChooseFilingFolder
         // No-op unless a `--demo-scene` capture preset targets this row.
         DemoScenePresentation.registerAnchorIfNeeded(nsView, itemID: item.id)
     }
@@ -527,14 +678,23 @@ private final class ShelfItemContextMenuOverlayNSView: NSView, NSMenuDelegate {
     var shelfID: UUID = UUID()
     var item: ShelfItem?
     var isAutoHidden: Bool = false
+    var resolveFilingItems: (() -> [ShelfItem])?
     var onQuickLook: (() -> Void)?
     var onRemove: (() -> Void)?
     var onSelectAll: (() -> Void)?
+    var onFileItems: ((Set<UUID>, URL, ShelfFilingOperation) -> Void)?
+    var onChooseFilingFolder: ((Set<UUID>, ShelfFilingOperation) -> Void)?
 
     private var lastContextClickPoint: NSPoint?
+    private var pendingFilingItemIDs: Set<UUID> = []
+    private var pendingOpenWithFileURLs: [URL] = []
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
         true
+    }
+
+    override func isAccessibilityElement() -> Bool {
+        false
     }
 
     private static func isContextMenuEvent(_ event: NSEvent?) -> Bool {
@@ -581,6 +741,10 @@ private final class ShelfItemContextMenuOverlayNSView: NSView, NSMenuDelegate {
         FilenameTooltipController.shared.hide()
         lastContextClickPoint = convert(event.locationInWindow, from: nil)
 
+        let filingTargets = resolveFilingItems?() ?? (item.fileURL != nil ? [item] : [])
+        pendingFilingItemIDs = Set(filingTargets.map(\.id))
+        pendingOpenWithFileURLs = filingTargets.compactMap(\.fileURL)
+
         let menu = NSMenu()
         menu.autoenablesItems = false
         menu.delegate = self
@@ -603,6 +767,13 @@ private final class ShelfItemContextMenuOverlayNSView: NSView, NSMenuDelegate {
             menu.addItem(openItem)
         }
 
+        if let fileURL = item.fileURL,
+           let openWithSubmenu = makeOpenWithSubmenu(for: fileURL) {
+            let openWithItem = NSMenuItem(title: "Open With", action: nil, keyEquivalent: "")
+            openWithItem.submenu = openWithSubmenu
+            menu.addItem(openWithItem)
+        }
+
         let revealItem = NSMenuItem(
             title: "Reveal in Finder",
             action: #selector(handleRevealInFinder),
@@ -611,6 +782,18 @@ private final class ShelfItemContextMenuOverlayNSView: NSView, NSMenuDelegate {
         revealItem.target = self
         revealItem.isEnabled = item.canRevealInFinder
         menu.addItem(revealItem)
+
+        if !pendingFilingItemIDs.isEmpty {
+            menu.addItem(.separator())
+
+            let copyToItem = NSMenuItem(title: "Copy to…", action: nil, keyEquivalent: "")
+            copyToItem.submenu = makeFilingSubmenu(operation: .copy)
+            menu.addItem(copyToItem)
+
+            let moveToItem = NSMenuItem(title: "Move to…", action: nil, keyEquivalent: "")
+            moveToItem.submenu = makeFilingSubmenu(operation: .move)
+            menu.addItem(moveToItem)
+        }
 
         menu.addItem(.separator())
 
@@ -681,6 +864,94 @@ private final class ShelfItemContextMenuOverlayNSView: NSView, NSMenuDelegate {
         return menu
     }
 
+    private func makeOpenWithSubmenu(for fileURL: URL) -> NSMenu? {
+        let workspace = NSWorkspace.shared
+        let compatibleURLs = workspace.urlsForApplications(toOpen: fileURL)
+        let defaultURL = workspace.urlForApplication(toOpen: fileURL)
+        let entries = ShelfOpenWithPolicy.orderedApplications(
+            compatibleAppURLs: compatibleURLs,
+            defaultAppURL: defaultURL,
+            displayNameProvider: { appURL in
+                FileManager.default.displayName(atPath: appURL.path)
+            }
+        )
+        guard !entries.isEmpty else { return nil }
+
+        let submenu = NSMenu(title: "Open With")
+        submenu.autoenablesItems = false
+        for (index, entry) in entries.enumerated() {
+            let appItem = NSMenuItem(
+                title: entry.menuTitle,
+                action: #selector(handleOpenWithApplication(_:)),
+                keyEquivalent: ""
+            )
+            appItem.target = self
+            appItem.representedObject = entry.applicationURL
+            let icon = workspace.icon(forFile: entry.applicationURL.path)
+            icon.size = NSSize(width: 16, height: 16)
+            appItem.image = icon
+            submenu.addItem(appItem)
+
+            if index == 0 && entry.isDefault && entries.count > 1 {
+                submenu.addItem(.separator())
+            }
+        }
+        return submenu
+    }
+
+    private func makeFilingSubmenu(operation: ShelfFilingOperation) -> NSMenu {
+        let title = (operation == .move) ? "Move to…" : "Copy to…"
+        let submenu = NSMenu(title: title)
+        submenu.autoenablesItems = false
+
+        let storedPaths = AppSettings.shared.recentFilingFolderPaths
+        let entries = ShelfRecentFoldersPolicy.displayEntries(for: storedPaths)
+        let folderAction = (operation == .move)
+            ? #selector(handleMoveToRecentFolder(_:))
+            : #selector(handleCopyToRecentFolder(_:))
+
+        for entry in entries {
+            let folderItem = NSMenuItem(
+                title: entry.menuTitle,
+                action: folderAction,
+                keyEquivalent: ""
+            )
+            folderItem.target = self
+            folderItem.representedObject = entry.url
+            let icon = NSWorkspace.shared.icon(forFile: entry.path)
+            icon.size = NSSize(width: 16, height: 16)
+            folderItem.image = icon
+            submenu.addItem(folderItem)
+        }
+
+        if !entries.isEmpty {
+            submenu.addItem(.separator())
+        }
+
+        let chooseAction = (operation == .move)
+            ? #selector(handleMoveToChooseFolder)
+            : #selector(handleCopyToChooseFolder)
+        let chooseItem = NSMenuItem(
+            title: "Choose Folder…",
+            action: chooseAction,
+            keyEquivalent: ""
+        )
+        chooseItem.target = self
+        submenu.addItem(chooseItem)
+
+        if !storedPaths.isEmpty {
+            let clearItem = NSMenuItem(
+                title: "Clear Recent Folders",
+                action: #selector(handleClearRecentFolders),
+                keyEquivalent: ""
+            )
+            clearItem.target = self
+            submenu.addItem(clearItem)
+        }
+
+        return submenu
+    }
+
     // MARK: - NSMenuDelegate
 
     func menuWillOpen(_ menu: NSMenu) {
@@ -701,8 +972,46 @@ private final class ShelfItemContextMenuOverlayNSView: NSView, NSMenuDelegate {
         item?.openItem()
     }
 
+    @objc private func handleOpenWithApplication(_ sender: NSMenuItem) {
+        guard let appURL = sender.representedObject as? URL else { return }
+        let urls: [URL]
+        if !pendingOpenWithFileURLs.isEmpty {
+            urls = pendingOpenWithFileURLs
+        } else if let fileURL = item?.fileURL {
+            urls = [fileURL]
+        } else {
+            return
+        }
+        let configuration = NSWorkspace.OpenConfiguration()
+        NSWorkspace.shared.open(urls, withApplicationAt: appURL, configuration: configuration, completionHandler: nil)
+    }
+
     @objc private func handleRevealInFinder() {
         item?.revealInFinder()
+    }
+
+    @objc private func handleCopyToRecentFolder(_ sender: NSMenuItem) {
+        guard let folderURL = sender.representedObject as? URL, !pendingFilingItemIDs.isEmpty else { return }
+        onFileItems?(pendingFilingItemIDs, folderURL, .copy)
+    }
+
+    @objc private func handleMoveToRecentFolder(_ sender: NSMenuItem) {
+        guard let folderURL = sender.representedObject as? URL, !pendingFilingItemIDs.isEmpty else { return }
+        onFileItems?(pendingFilingItemIDs, folderURL, .move)
+    }
+
+    @objc private func handleCopyToChooseFolder() {
+        guard !pendingFilingItemIDs.isEmpty else { return }
+        onChooseFilingFolder?(pendingFilingItemIDs, .copy)
+    }
+
+    @objc private func handleMoveToChooseFolder() {
+        guard !pendingFilingItemIDs.isEmpty else { return }
+        onChooseFilingFolder?(pendingFilingItemIDs, .move)
+    }
+
+    @objc private func handleClearRecentFolders() {
+        AppSettings.shared.clearRecentFilingFolders()
     }
 
     @objc private func handleCopy() {

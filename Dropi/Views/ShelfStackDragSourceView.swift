@@ -9,6 +9,10 @@ struct ShelfInteractiveDragSource: NSViewRepresentable {
     let shelfID: UUID
     let resolveDragItems: () -> [ShelfItem]
     let contextMenuItem: ShelfItem?
+    var allowsInShelfReorder: Bool = false
+    var isAccessibilityElementEnabled: Bool = false
+    var accessibilityLabelText: String? = nil
+    var accessibilityHintText: String? = nil
     var onDragCompleted: ((Set<UUID>, Set<String>) -> Void)?
     var onTap: ((Bool, Bool) -> Void)?
     var onDoubleClick: (() -> Void)?
@@ -27,6 +31,10 @@ struct ShelfInteractiveDragSource: NSViewRepresentable {
         nsView.shelfID = shelfID
         nsView.resolveDragItems = resolveDragItems
         nsView.contextMenuItem = contextMenuItem
+        nsView.allowsInShelfReorder = allowsInShelfReorder
+        nsView.isAccessibilityElementEnabled = isAccessibilityElementEnabled
+        nsView.accessibilityLabelText = accessibilityLabelText
+        nsView.accessibilityHintText = accessibilityHintText
         nsView.onDragCompleted = onDragCompleted
         nsView.onTap = onTap
         nsView.onDoubleClick = onDoubleClick
@@ -47,6 +55,10 @@ final class ShelfInteractiveDragSourceNSView: NSView, NSDraggingSource {
     var shelfID: UUID = UUID()
     var resolveDragItems: (() -> [ShelfItem])?
     var contextMenuItem: ShelfItem?
+    var allowsInShelfReorder: Bool = false
+    var isAccessibilityElementEnabled: Bool = false
+    var accessibilityLabelText: String? = nil
+    var accessibilityHintText: String? = nil
     var onDragCompleted: ((Set<UUID>, Set<String>) -> Void)?
     var onTap: ((Bool, Bool) -> Void)?
     var onDoubleClick: (() -> Void)?
@@ -79,6 +91,24 @@ final class ShelfInteractiveDragSourceNSView: NSView, NSDraggingSource {
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
         true
+    }
+
+    // MARK: - NSAccessibility (Stack Drag Pill)
+
+    override func isAccessibilityElement() -> Bool {
+        isAccessibilityElementEnabled
+    }
+
+    override func accessibilityRole() -> NSAccessibility.Role? {
+        isAccessibilityElementEnabled ? .button : nil
+    }
+
+    override func accessibilityLabel() -> String? {
+        isAccessibilityElementEnabled ? accessibilityLabelText : nil
+    }
+
+    override func accessibilityHelp() -> String? {
+        isAccessibilityElementEnabled ? accessibilityHintText : nil
     }
 
     private func pointerIsInsideVisibleBounds() -> Bool {
@@ -174,6 +204,11 @@ final class ShelfInteractiveDragSourceNSView: NSView, NSDraggingSource {
         (window as? ShelfWindow)?.releaseKeyFocus()
         FilenameTooltipController.shared.hide()
         SelfDragState.begin(fromShelf: shelfID)
+        ShelfReorderDragState.begin(
+            shelfID: shelfID,
+            itemIDs: draggedItemIDs,
+            allowsInShelfReorder: allowsInShelfReorder
+        )
     }
 
     func draggingSession(_ session: NSDraggingSession, movedTo screenPoint: NSPoint) {
@@ -185,6 +220,9 @@ final class ShelfInteractiveDragSourceNSView: NSView, NSDraggingSource {
         endedAt screenPoint: NSPoint,
         operation: NSDragOperation
     ) {
+        let completedInShelfReorder = ShelfReorderDragState.consumeInShelfReorderCompleted()
+        ShelfReorderDragState.reset()
+        (window as? ShelfWindow)?.dropContainerView.highlightState.reorderInsertionIndex = nil
         let adoptedPaths = SelfDragState.consumeAdoptedStagedSourcePaths()
         SelfDragState.end()
         GlobalDragMonitor.shared.syncAfterInternalDragEnded()
@@ -199,7 +237,7 @@ final class ShelfInteractiveDragSourceNSView: NSView, NSDraggingSource {
         startedWithOptionCopy = false
         lastObservedOptionPressed = false
 
-        let droppedOnSameShelf = window?.frame.contains(screenPoint) ?? false
+        let droppedOnSameShelf = completedInShelfReorder || (window?.frame.contains(screenPoint) ?? false)
         let shouldRemove = ShelfDragOperationResolver.shouldRemoveDraggedItemsFromShelf(
             completedOperation: operation,
             droppedOnSameShelf: droppedOnSameShelf,
