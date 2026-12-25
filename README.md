@@ -17,16 +17,26 @@
 - **Right-Click Quick Actions** — Reveal in Finder, Copy Path, create async ZIP archives, or Share / AirDrop directly from the shelf.
 - **Launch at Login & Global Hotkey** — Start automatically at login and summon shelves anytime with a configurable global hotkey (default `⌥⇧D`).
 
-## Screenshots
+## Showcase
 
 <p align="center">
-  <img src="docs/screenshots/shelf-dark.png" width="328" alt="Laplace's Box floating dark-mode shelf"><br>
-  <sub>Floating Liquid Glass shelf in dark mode</sub>
+  <img src="docs/screenshots/shelf-overview.png" width="800" alt="Laplace's Box dark-mode shelf with floating filename tooltip, Quick Look hover actions, Pin toggle, and Drag All stack pill">
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/settings-dark.png" width="382" alt="Laplace's Box dark-mode settings"><br>
-  <sub>Settings window with triggers, appearance, and hotkey options</sub>
+  <img src="docs/screenshots/autohide-styles.png" width="800" alt="Laplace's Box auto-hide edge tab styles: Icons, Shelf Number, and Handle Bar">
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/themes-grid.png" width="800" alt="Laplace's Box 105 themes showcase across four dark Liquid Glass shelves">
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/quick-actions.png" width="720" alt="Laplace's Box right-click Quick Actions context menu over a shelf item">
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/settings-overview.png" width="760" alt="Laplace's Box dark-mode Settings window with edge triggers and appearance options">
 </p>
 
 <sub>Screenshots captured in dark mode using deterministic <code>--demo-mode --demo-dark</code> mock data.</sub>
@@ -49,7 +59,7 @@ Provide an optional `version` input, or leave it blank to use `CFBundleShortVers
 
 ## AI Usage Disclosure
 
-Laplace's Box was developed with AI assistance using **Google Antigravity** (**Gemini 4 Neon**, High / XHigh / Medium tiers), as recorded in the project's local work log.
+Laplace's Box was developed with AI assistance using **Google Antigravity** (**Gemini 4 Neon**, High / XHigh / Medium tiers) and **Claude Code** (**Claude Opus 5.5**, Low / Medium tiers), as recorded in the project's local work log.
 
 ## License & Attribution
 

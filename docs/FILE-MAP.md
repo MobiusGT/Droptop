@@ -3,7 +3,7 @@
 | Layer | File Path | Key Symbols / Responsibilities |
 | --- | --- | --- |
 | App | `Dropi/App/DropiApp.swift` | `DropiApp` — SwiftUI entry, hosts `AppDelegate` |
-| App | `Dropi/App/AppDelegate.swift` | `AppDelegate` — status item/menu, `ShelfManager` boot, `--demo-mode` / `--demo-settings` |
+| App | `Dropi/App/AppDelegate.swift` | `AppDelegate` — status item/menu, `ShelfManager` boot, `--demo-mode` / `--demo-scene` / `--demo-settings` |
 | App | `Dropi/App/Permissions.swift` | `Permissions` — Accessibility / Input Monitoring checks for event taps |
 | DragDrop | `Dropi/DragDrop/PasteboardHandler.swift` | `PasteboardHandler`, `PromiseURLCollector` — file/URL/promise extraction, staging |
 | DragDrop | `Dropi/DragDrop/ShelfDropContainerView.swift` | `ShelfDropContainerView`, `ShelfDropHighlightState` — `NSDraggingDestination` |
@@ -27,7 +27,7 @@
 | Triggers | `Dropi/Triggers/TriggerProtocol.swift` | `ShelfTrigger`, `TriggerEvent` |
 | Utilities | `Dropi/Utilities/Constants.swift` | `Constants`, `EdgeCreationSensitivity`, `ShelfLayoutSolver`, `ScreenEdge` |
 | Utilities | `Dropi/Utilities/DisplayGeometry.swift` | `DisplayGeometry`, `DisplayDescriptor`, `ActiveEdgeGlow` — screens (no `NSScreen.main`), 20% glow band |
-| Utilities | `Dropi/Utilities/DemoModeSeed.swift` | `DemoModeConfiguration`, `DemoModeSeedCatalog` — `--demo-mode --demo-dark` seed |
+| Utilities | `Dropi/Utilities/DemoModeSeed.swift` | `DemoModeConfiguration`, `DemoModeScene`, `DemoModeSeedCatalog`, `DemoScenePresentation` |
 | Utilities | `Dropi/Utilities/ShelfItemActions.swift` | `ShelfArchivePlanner`, `ShelfArchiveWorker`, `ShelfSharingCoordinator` — ZIP/Share |
 | Utilities | `Dropi/Utilities/ShelfQuickLookController.swift` | `ShelfQuickLookController` — `QLPreviewPanel`, Left/Up & Right/Down navigation |
 | Utilities | `Dropi/Utilities/ThumbnailGenerator.swift` | `ThumbnailGenerator`, `ThumbnailConcurrencyLimiter` — QL thumbnails |
@@ -47,4 +47,5 @@
 | CI | `.github/workflows/release.yml` | Manual release: test → Release arm64 → ad-hoc sign → DMG → `gh release` |
 | DMG | `scripts/dmg/generate_background.py` | Pillow @1x/@2x background + Retina TIFF (`--app-name`, `--tiff`) |
 | DMG | `scripts/dmg/dmgbuild_settings.py` | dmgbuild config: UDZO, app + `/Applications` symlink, background |
+| Showcase | `scripts/screenshots/compose_showcase.py` | Pillow compositor for the 5 dark-mode README showcase PNGs |
 | Docs | `README.md`, `LICENSE`, `THIRD_PARTY_LICENSES.md`, `docs/screenshots/` | Public docs, GPLv3, attribution, README assets |

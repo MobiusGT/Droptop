@@ -479,6 +479,12 @@ final class ShelfManager {
             shelf.panel.appearance = NSAppearance(named: .darkAqua)
         }
         shelf.panel.orderFrontRegardless()
+        // Activate and focus non-auto-hidden demo panels so macOS 27 Liquid Glass renders full
+        // active theme and button tints instead of inactive monochrome desaturation during capture.
+        NSApp.activate()
+        if scene?.autoHideTabStyle == nil {
+            shelf.panel.acquireKeyFocusForKeyboard()
+        }
         if let scene {
             scheduleDemoSceneCapturePresentation(scene, for: shelf)
         }
@@ -678,7 +684,7 @@ final class ShelfManager {
         hideShelfAnimated(shelf, removeAfterHide: true, animated: animated)
     }
 
-    func openSettings() {
+    func openSettings(activateForDemo: Bool = false) {
         if settingsWindow == nil {
             settingsWindow = SettingsWindow()
         }
@@ -686,6 +692,11 @@ final class ShelfManager {
         let screen = DisplayGeometry.screen(containing: NSEvent.mouseLocation) ?? NSScreen.screens.first
         if let screen {
             settingsWindow?.showCentered(on: screen)
+        }
+        if activateForDemo, let settingsWindow {
+            NSApp.activate()
+            settingsWindow.allowsKeyStatus = true
+            settingsWindow.makeKey()
         }
     }
 
