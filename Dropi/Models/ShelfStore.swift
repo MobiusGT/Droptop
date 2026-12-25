@@ -24,8 +24,26 @@ final class ShelfStore: ObservableObject, Identifiable {
     @Published var selectedIDs: Set<UUID> = []
     @Published var assignedRandomTheme: ShelfTheme?
     @Published var isPinned: Bool = false
+    @Published var customTitle: String? = nil {
+        didSet {
+            let normalized = ShelfTitleFormatter.normalizedCustomTitle(customTitle)
+            if customTitle != normalized {
+                customTitle = normalized
+            }
+        }
+    }
+    @Published private(set) var isRenaming: Bool = false
+    @Published var renameDraft: String = ""
+    @Published private(set) var activeUndoBanner: ShelfUndoBannerState?
+
+    /// Tracks the currently hovered/highlighted item row for unmodified `⌫` when nothing is selected.
+    var highlightedItemID: UUID?
 
     private var anchorSelectionID: UUID?
+    private let undoBuffer: ShelfRemovalUndoBuffer
+    private let undoBannerDuration: TimeInterval
+    private var undoBannerDismissTask: Task<Void, Never>?
+    private var undoExpirationTask: Task<Void, Never>?
     private var metadataTasks: [UUID: (token: UUID, task: Task<Void, Never>)] = [:]
     private var pendingMetadataUpdates: [UUID: PendingMetadataUpdate] = [:]
     private var metadataFlushTask: Task<Void, Never>?
@@ -34,6 +52,7 @@ final class ShelfStore: ObservableObject, Identifiable {
 
     private static var retainedGlobal: [URL: RetainedEntry] = [:]
     private static var activeStagingDirectories: Set<URL> = []
+    private static var protectedTombstoneCounts: [URL: Int] = [:]
     private static var clipboardRetention: (pasteboard: NSPasteboard, changeCount: Int, urls: Set<URL>)?
     private nonisolated static let cleanupQueue = DispatchQueue(
         label: "com.local.Droptop.StagingCleanup",
@@ -114,6 +133,101 @@ final class ShelfStore: ObservableObject, Identifiable {
         retainedGlobal.removeAll()
     }
 
+    static func registerProtectedTombstoneFiles(_ files: [TombstonedTemporaryFile]) {
+        for file in files {
+            let canonical = canonicalURL(file.fileURL)
+            protectedTombstoneCounts[canonical, default: 0] += 1
+        }
+    }
+
+    static func unregisterProtectedTombstoneFiles(_ files: [TombstonedTemporaryFile]) {
+        for file in files {
+            let canonical = canonicalURL(file.fileURL)
+            guard let count = protectedTombstoneCounts[canonical] else { continue }
+            if count <= 1 {
+                protectedTombstoneCounts.removeValue(forKey: canonical)
+            } else {
+                protectedTombstoneCounts[canonical] = count - 1
+            }
+        }
+    }
+
+    static func isProtectedTombstoneURL(_ url: URL) -> Bool {
+        (protectedTombstoneCounts[canonicalURL(url)] ?? 0) > 0
+    }
+
+    /// Safely deletes expired, evicted, or terminated tombstoned temporary copies while
+    /// preserving any externally retained, clipboard-retained, or still-tombstoned files
+    /// and strictly refusing to touch any file outside its owning shelf staging directory.
+    static func deleteTombstonedTemporaryFiles(
+        _ files: [TombstonedTemporaryFile],
+        synchronous: Bool = false
+    ) {
+        guard !files.isEmpty else { return }
+        let clipboardURLs = activeClipboardRetainedURLs()
+
+        struct RemovalTarget: Sendable {
+            let fileURL: URL
+            let shelfDir: URL
+            let canRemoveEmptyShelfDir: Bool
+        }
+
+        var seen = Set<URL>()
+        var targets: [RemovalTarget] = []
+        for file in files {
+            let canonicalFile = canonicalURL(file.fileURL)
+            let canonicalShelfDir = canonicalURL(file.shelfStagingDirectory)
+            guard seen.insert(canonicalFile).inserted,
+                  ShelfRemovalUndoPolicy.isSafelyInsideStagingDirectory(
+                      canonicalFile,
+                      stagingDirectory: canonicalShelfDir
+                  ),
+                  retainedGlobal[canonicalFile] == nil,
+                  !clipboardURLs.contains(canonicalFile),
+                  !isProtectedTombstoneURL(canonicalFile) else {
+                continue
+            }
+            targets.append(
+                RemovalTarget(
+                    fileURL: canonicalFile,
+                    shelfDir: canonicalShelfDir,
+                    canRemoveEmptyShelfDir: !activeStagingDirectories.contains(canonicalShelfDir)
+                )
+            )
+        }
+
+        guard !targets.isEmpty else { return }
+        let removalTargets = targets
+        let work: @Sendable () -> Void = {
+            let fm = FileManager.default
+            for target in removalTargets {
+                try? fm.removeItem(at: target.fileURL)
+
+                let shelfPath = target.shelfDir.path
+                let shelfPrefix = shelfPath.hasSuffix("/") ? shelfPath : shelfPath + "/"
+                let batchDir = canonicalURL(target.fileURL.deletingLastPathComponent())
+                if batchDir.path.hasPrefix(shelfPrefix),
+                   batchDir.path != shelfPath,
+                   let remaining = try? fm.contentsOfDirectory(atPath: batchDir.path),
+                   remaining.isEmpty {
+                    try? fm.removeItem(at: batchDir)
+                }
+
+                if target.canRemoveEmptyShelfDir,
+                   let remainingShelfEntries = try? fm.contentsOfDirectory(atPath: shelfPath),
+                   remainingShelfEntries.isEmpty {
+                    try? fm.removeItem(at: target.shelfDir)
+                }
+            }
+        }
+
+        if synchronous {
+            work()
+        } else {
+            cleanupQueue.async(execute: work)
+        }
+    }
+
     private static func purgeRetainedEntries(under root: URL) {
         let canonicalRoot = canonicalURL(root)
         let rootPrefix = canonicalRoot.path.hasSuffix("/") ? canonicalRoot.path : canonicalRoot.path + "/"
@@ -122,6 +236,9 @@ final class ShelfStore: ObservableObject, Identifiable {
         }
         activeStagingDirectories = activeStagingDirectories.filter { dir in
             !dir.path.hasPrefix(rootPrefix)
+        }
+        protectedTombstoneCounts = protectedTombstoneCounts.filter { url, _ in
+            !url.path.hasPrefix(rootPrefix)
         }
     }
 
@@ -144,7 +261,8 @@ final class ShelfStore: ObservableObject, Identifiable {
         var targets: [RemovalTarget] = []
         for (url, entry) in retainedGlobal {
             guard now.timeIntervalSince(entry.retainedAt) >= age,
-                  !clipboardURLs.contains(url) else {
+                  !clipboardURLs.contains(url),
+                  !isProtectedTombstoneURL(url) else {
                 continue
             }
             targets.append(RemovalTarget(
@@ -196,7 +314,11 @@ final class ShelfStore: ObservableObject, Identifiable {
         let clipboardURLs = activeClipboardRetainedURLs()
         let urls = items.compactMap(\.temporaryFileURL)
             .map { canonicalURL($0) }
-            .filter { retainedGlobal[$0] == nil && !clipboardURLs.contains($0) }
+            .filter {
+                retainedGlobal[$0] == nil
+                    && !clipboardURLs.contains($0)
+                    && !isProtectedTombstoneURL($0)
+            }
         guard !urls.isEmpty else { return }
 
         let rootCanonical = canonicalURL(rootStagingDirectory)
@@ -223,17 +345,31 @@ final class ShelfStore: ObservableObject, Identifiable {
     init(
         id: UUID = UUID(),
         shelfNumber: Int,
+        customTitle: String? = nil,
         colorVariation: ShelfColorVariation = .identity,
         assignedRandomTheme: ShelfTheme? = nil,
         isPinned: Bool = false,
-        stagingRoot: URL = ShelfStore.rootStagingDirectory
+        stagingRoot: URL = ShelfStore.rootStagingDirectory,
+        undoMaxDepth: Int = ShelfRemovalUndoPolicy.maxItemUndoStackDepth,
+        undoExpirationTTL: TimeInterval = ShelfRemovalUndoPolicy.defaultExpirationTTL,
+        undoBannerDuration: TimeInterval = ShelfRemovalUndoPolicy.bannerDisplayDuration
     ) {
         self.id = id
         self.shelfNumber = shelfNumber
+        self.customTitle = ShelfTitleFormatter.normalizedCustomTitle(customTitle)
         self.colorVariation = (shelfNumber == 1) ? .identity : colorVariation
         self.assignedRandomTheme = assignedRandomTheme
         self.isPinned = isPinned
         self.stagingRoot = stagingRoot
+        self.undoBannerDuration = max(0.05, undoBannerDuration)
+        self.undoBuffer = ShelfRemovalUndoBuffer(
+            maxDepth: undoMaxDepth,
+            expirationTTL: undoExpirationTTL,
+            onPurgeTemporaryFiles: { files, synchronous in
+                Self.unregisterProtectedTombstoneFiles(files)
+                Self.deleteTombstonedTemporaryFiles(files, synchronous: synchronous)
+            }
+        )
         let dir = stagingRoot.appendingPathComponent(id.uuidString, isDirectory: true)
         self.stagingDirectory = dir
         try? Self.ensureStagingRootDirectory(at: stagingRoot)
@@ -256,8 +392,48 @@ final class ShelfStore: ObservableObject, Identifiable {
         metadataFlushTask != nil || !pendingMetadataUpdates.isEmpty
     }
 
+    var defaultTitle: String {
+        ShelfTitleFormatter.defaultTitle(forShelfNumber: shelfNumber)
+    }
+
+    var displayTitle: String {
+        ShelfTitleFormatter.displayTitle(customTitle: customTitle, shelfNumber: shelfNumber)
+    }
+
     var title: String {
-        "Shelf \(shelfNumber)"
+        displayTitle
+    }
+
+    var canUndoRemoval: Bool {
+        !undoBuffer.isEmpty
+    }
+
+    var tombstonedTemporaryFileURLs: Set<URL> {
+        undoBuffer.tombstonedTemporaryFileURLs
+    }
+
+    func setCustomTitle(_ rawTitle: String?) {
+        let normalized = ShelfTitleFormatter.normalizedCustomTitle(rawTitle)
+        if customTitle != normalized {
+            customTitle = normalized
+        }
+    }
+
+    func beginRenaming() {
+        renameDraft = customTitle ?? ""
+        isRenaming = true
+    }
+
+    func commitRenaming() {
+        guard isRenaming else { return }
+        setCustomTitle(renameDraft)
+        isRenaming = false
+    }
+
+    func cancelRenaming() {
+        guard isRenaming else { return }
+        renameDraft = customTitle ?? ""
+        isRenaming = false
     }
 
     var selectedItems: [ShelfItem] {
@@ -315,12 +491,71 @@ final class ShelfStore: ObservableObject, Identifiable {
         }
     }
 
-    func remove(_ item: ShelfItem) {
-        removeByIDs([item.id], cleanupTemporaryFiles: true)
+    func remove(
+        _ item: ShelfItem,
+        recordUndo: Bool = true,
+        now: Date = Date(),
+        synchronousCleanup: Bool = false
+    ) {
+        removeByIDs(
+            [item.id],
+            cleanupTemporaryFiles: true,
+            recordUndo: recordUndo,
+            now: now,
+            synchronousCleanup: synchronousCleanup
+        )
     }
 
-    func removeSelected() {
-        removeByIDs(selectedIDs, cleanupTemporaryFiles: true)
+    func removeSelected(
+        recordUndo: Bool = true,
+        now: Date = Date(),
+        synchronousCleanup: Bool = false
+    ) {
+        removeByIDs(
+            selectedIDs,
+            cleanupTemporaryFiles: true,
+            recordUndo: recordUndo,
+            now: now,
+            synchronousCleanup: synchronousCleanup
+        )
+    }
+
+    /// Resolves which items unmodified `⌫` / `⌦` should remove:
+    /// selected items first, otherwise the highlighted/hovered or anchor item,
+    /// or the sole item on a single-item shelf.
+    func itemIDsForDeleteCommand() -> Set<UUID> {
+        if !selectedIDs.isEmpty {
+            return selectedIDs
+        }
+        if let highlighted = highlightedItemID,
+           items.contains(where: { $0.id == highlighted }) {
+            return [highlighted]
+        }
+        if let anchor = anchorSelectionID,
+           items.contains(where: { $0.id == anchor }) {
+            return [anchor]
+        }
+        if items.count == 1, let sole = items.first {
+            return [sole.id]
+        }
+        return []
+    }
+
+    @discardableResult
+    func removeSelectionOrFocusedItem(
+        now: Date = Date(),
+        synchronousCleanup: Bool = false
+    ) -> Bool {
+        let targets = itemIDsForDeleteCommand()
+        guard !targets.isEmpty else { return false }
+        removeByIDs(
+            targets,
+            cleanupTemporaryFiles: true,
+            recordUndo: true,
+            now: now,
+            synchronousCleanup: synchronousCleanup
+        )
+        return true
     }
 
     /// Removes items after a completed drag-out.
@@ -337,6 +572,9 @@ final class ShelfStore: ObservableObject, Identifiable {
         if let anchor = anchorSelectionID, ids.contains(anchor) {
             anchorSelectionID = nil
         }
+        if let highlighted = highlightedItemID, ids.contains(highlighted) {
+            highlightedItemID = nil
+        }
 
         for item in removed {
             guard let tempURL = item.temporaryFileURL else { continue }
@@ -349,21 +587,227 @@ final class ShelfStore: ObservableObject, Identifiable {
         }
     }
 
-    func removeByIDs(_ ids: Set<UUID>, cleanupTemporaryFiles: Bool = true) {
+    func removeByIDs(
+        _ ids: Set<UUID>,
+        cleanupTemporaryFiles: Bool = true,
+        recordUndo: Bool = true,
+        now: Date = Date(),
+        synchronousCleanup: Bool = false
+    ) {
         if !cleanupTemporaryFiles {
             removeDraggedOut(ids)
             return
         }
         guard !ids.isEmpty else { return }
+
+        var removedEntries: [ShelfRemovedItemRecord] = []
+        removedEntries.reserveCapacity(ids.count)
+        for (index, item) in items.enumerated() where ids.contains(item.id) {
+            removedEntries.append(ShelfRemovedItemRecord(item: item, originalIndex: index))
+        }
+        guard !removedEntries.isEmpty else { return }
+
         cancelMetadataTasks(for: ids)
-        let removed = items.filter { ids.contains($0.id) }
-        items.removeAll { ids.contains($0.id) }
+
+        // Push the undo tombstone BEFORE mutating `@Published var items` (which emits in `willSet`)
+        // so `ShelfManager` observers see the removal snapshot if emptying triggers shelf auto-close.
+        if recordUndo,
+           let snapshot = undoBuffer.push(
+               entries: removedEntries,
+               shelfStagingDirectory: stagingDirectory,
+               now: now,
+               synchronousCleanup: synchronousCleanup
+           ) {
+            Self.registerProtectedTombstoneFiles(snapshot.tombstonedTemporaryFiles)
+            presentUndoBanner(for: snapshot)
+            rescheduleUndoExpirationTask(relativeTo: now)
+        }
+
         selectedIDs.subtract(ids)
         if let anchor = anchorSelectionID, ids.contains(anchor) {
             anchorSelectionID = nil
         }
-        for item in removed {
-            cleanupTemporaryFile(for: item)
+        if let highlighted = highlightedItemID, ids.contains(highlighted) {
+            highlightedItemID = nil
+        }
+        items.removeAll { ids.contains($0.id) }
+
+        if !recordUndo {
+            for entry in removedEntries {
+                cleanupTemporaryFile(for: entry.item)
+            }
+        }
+    }
+
+    /// Restores the most recent non-expired removal snapshot at its exact original indices,
+    /// verifying on-disk file existence and returning temporary-file ownership to restored items.
+    @discardableResult
+    func undoLastRemoval(
+        now: Date = Date(),
+        fileExists: ((URL) -> Bool)? = nil,
+        synchronousCleanup: Bool = false
+    ) -> [ShelfItem] {
+        guard let snapshot = undoBuffer.popLatestForUndo(
+            now: now,
+            synchronousCleanup: synchronousCleanup
+        ) else {
+            clearUndoBanner()
+            rescheduleUndoExpirationTask(relativeTo: now)
+            return []
+        }
+
+        let existsCheck = fileExists ?? { url in
+            FileManager.default.fileExists(atPath: url.path)
+        }
+        let stillProtectedInBuffer = undoBuffer.tombstonedTemporaryFileURLs
+
+        var restoredItems: [ShelfItem] = []
+        var unrecoverableTempFiles: [TombstonedTemporaryFile] = []
+        var updatedItems = items
+        var existingIDs = Set(updatedItems.map(\.id))
+        var existingDedupeKeys = Set(updatedItems.map(\.dedupeKey))
+
+        for entry in snapshot.entries {
+            let item = entry.item
+            if let fileURL = item.fileURL, !existsCheck(fileURL) {
+                if let tempURL = item.temporaryFileURL {
+                    let canonical = Self.canonicalURL(tempURL)
+                    if !stillProtectedInBuffer.contains(canonical) {
+                        unrecoverableTempFiles.append(
+                            TombstonedTemporaryFile(
+                                fileURL: canonical,
+                                shelfStagingDirectory: stagingDirectory
+                            )
+                        )
+                    }
+                }
+                continue
+            }
+
+            if existingIDs.contains(item.id) || existingDedupeKeys.contains(item.dedupeKey) {
+                if let tempURL = item.temporaryFileURL {
+                    let canonical = Self.canonicalURL(tempURL)
+                    let ownedByLiveItem = updatedItems.contains { existing in
+                        existing.temporaryFileURL.map { Self.canonicalURL($0) } == canonical
+                    }
+                    if !ownedByLiveItem && !stillProtectedInBuffer.contains(canonical) {
+                        unrecoverableTempFiles.append(
+                            TombstonedTemporaryFile(
+                                fileURL: canonical,
+                                shelfStagingDirectory: stagingDirectory
+                            )
+                        )
+                    }
+                }
+                continue
+            }
+
+            let targetIndex = min(max(entry.originalIndex, 0), updatedItems.count)
+            updatedItems.insert(item, at: targetIndex)
+            existingIDs.insert(item.id)
+            existingDedupeKeys.insert(item.dedupeKey)
+            restoredItems.append(item)
+        }
+
+        // Transfer temporary-file ownership from the popped tombstone back to live shelf items.
+        Self.unregisterProtectedTombstoneFiles(snapshot.tombstonedTemporaryFiles)
+
+        if !unrecoverableTempFiles.isEmpty {
+            Self.deleteTombstonedTemporaryFiles(
+                unrecoverableTempFiles,
+                synchronous: synchronousCleanup
+            )
+        }
+
+        clearUndoBanner()
+        rescheduleUndoExpirationTask(relativeTo: now)
+
+        if !restoredItems.isEmpty {
+            items = updatedItems
+            selectedIDs = Set(restoredItems.map(\.id))
+            anchorSelectionID = restoredItems.first?.id
+            for item in restoredItems {
+                scheduleThumbnailAndMetadata(for: item)
+            }
+        }
+
+        return restoredItems
+    }
+
+    func dismissUndoBanner() {
+        clearUndoBanner()
+    }
+
+    /// Extracts the newest removal snapshot without unregistering tombstone protection yet so
+    /// `ShelfManager` can atomically hand ownership off to `ClosedShelvesUndoBuffer` on auto-close.
+    func extractLatestRemovalForClosedShelfUndo(
+        now: Date = Date(),
+        synchronousCleanup: Bool = false
+    ) -> ShelfRemovalSnapshot? {
+        let extracted = undoBuffer.extractLatestForShelfClose(
+            now: now,
+            synchronousCleanup: synchronousCleanup
+        )
+        clearUndoBanner()
+        rescheduleUndoExpirationTask(relativeTo: now)
+        return extracted
+    }
+
+    @discardableResult
+    func purgeExpiredUndoHistory(
+        now: Date = Date(),
+        synchronous: Bool = false
+    ) -> Int {
+        let purged = undoBuffer.purgeExpired(now: now, synchronousCleanup: synchronous)
+        if let activeID = activeUndoBanner?.id,
+           !undoBuffer.snapshots.contains(where: { $0.id == activeID }) {
+            clearUndoBanner()
+        }
+        rescheduleUndoExpirationTask(relativeTo: now)
+        return purged
+    }
+
+    func purgeUndoHistory(synchronous: Bool = false) {
+        clearUndoBanner()
+        undoExpirationTask?.cancel()
+        undoExpirationTask = nil
+        undoBuffer.purgeAll(synchronousCleanup: synchronous)
+    }
+
+    private func presentUndoBanner(for snapshot: ShelfRemovalSnapshot) {
+        undoBannerDismissTask?.cancel()
+        let state = snapshot.bannerState
+        activeUndoBanner = state
+        let bannerID = state.id
+        let duration = undoBannerDuration
+        undoBannerDismissTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(duration))
+            guard !Task.isCancelled, let self else { return }
+            if self.activeUndoBanner?.id == bannerID {
+                self.activeUndoBanner = nil
+            }
+            self.undoBannerDismissTask = nil
+        }
+    }
+
+    private func clearUndoBanner() {
+        undoBannerDismissTask?.cancel()
+        undoBannerDismissTask = nil
+        if activeUndoBanner != nil {
+            activeUndoBanner = nil
+        }
+    }
+
+    private func rescheduleUndoExpirationTask(relativeTo referenceNow: Date = Date()) {
+        undoExpirationTask?.cancel()
+        undoExpirationTask = nil
+        guard let nextExpiration = undoBuffer.nextExpirationDate else { return }
+        let delay = max(0.05, nextExpiration.timeIntervalSince(referenceNow))
+        undoExpirationTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled, let self else { return }
+            self.undoExpirationTask = nil
+            _ = self.purgeExpiredUndoHistory()
         }
     }
 
@@ -420,12 +864,28 @@ final class ShelfStore: ObservableObject, Identifiable {
         }
     }
 
-    func clearAll() {
+    func clearAll(
+        recordUndo: Bool = true,
+        now: Date = Date(),
+        synchronousCleanup: Bool = false
+    ) {
+        guard !items.isEmpty else { return }
+        if recordUndo {
+            removeByIDs(
+                Set(items.map(\.id)),
+                cleanupTemporaryFiles: true,
+                recordUndo: true,
+                now: now,
+                synchronousCleanup: synchronousCleanup
+            )
+            return
+        }
         cancelAllMetadataTasks()
         let removed = items
-        items.removeAll()
         selectedIDs.removeAll()
         anchorSelectionID = nil
+        highlightedItemID = nil
+        items.removeAll()
         for item in removed {
             cleanupTemporaryFile(for: item)
         }
@@ -433,12 +893,15 @@ final class ShelfStore: ObservableObject, Identifiable {
 
     func cleanupStagingDirectory(synchronous: Bool = false) {
         cancelAllMetadataTasks()
+        purgeUndoHistory(synchronous: synchronous)
         let dir = stagingDirectory
         let canonicalDir = Self.canonicalURL(dir)
         Self.activeStagingDirectories.remove(canonicalDir)
         let dirPrefix = canonicalDir.path.hasSuffix("/") ? canonicalDir.path : canonicalDir.path + "/"
 
-        let allRetained = Set(Self.retainedGlobal.keys).union(Self.activeClipboardRetainedURLs())
+        let allRetained = Set(Self.retainedGlobal.keys)
+            .union(Self.activeClipboardRetainedURLs())
+            .union(Self.protectedTombstoneCounts.keys)
         var preservedTopLevelNames = Set<String>()
         for retainedURL in allRetained {
             let canonical = Self.canonicalURL(retainedURL)
@@ -707,7 +1170,8 @@ final class ShelfStore: ObservableObject, Identifiable {
         guard let tempURL = item.temporaryFileURL else { return }
         let canonical = Self.canonicalURL(tempURL)
         guard !Self.isRetainedTemporaryURL(canonical),
-              !Self.isClipboardRetained(canonical) else {
+              !Self.isClipboardRetained(canonical),
+              !Self.isProtectedTombstoneURL(canonical) else {
             return
         }
 

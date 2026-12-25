@@ -54,6 +54,14 @@ final class ShelfViewController: NSHostingController<ShelfContentView>, QLPrevie
         syncWindowSurfacePalette(animated: false)
     }
 
+    override func cancelOperation(_ sender: Any?) {
+        if store.isRenaming {
+            store.cancelRenaming()
+            return
+        }
+        super.cancelOperation(sender)
+    }
+
     /// Synchronizes the enclosing `ShelfWindow`'s `NSGlassEffectView` tint and Reduce Transparency
     /// fallback surface whenever theme, random assignment, color variation, or system accent updates.
     func syncWindowSurfacePalette(

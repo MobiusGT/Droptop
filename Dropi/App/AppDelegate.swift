@@ -34,6 +34,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        shelfManager?.purgeAllUndoHistory(synchronous: true)
         shelfManager?.shutdown()
     }
 
@@ -104,7 +105,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let summary = shelf.store.items.isEmpty ? "Empty" : shelf.store.items.dropshelfSummaryLabel
                 let edgeText = shelf.dockedEdge == .left ? "Left" : "Right"
                 let shelfItem = NSMenuItem(
-                    title: "\(shelf.store.title) — \(summary) (\(edgeText))",
+                    title: ShelfTitleFormatter.menuBarTitle(
+                        customTitle: shelf.store.customTitle,
+                        shelfNumber: shelf.store.shelfNumber,
+                        itemSummary: summary,
+                        edgeLabel: edgeText
+                    ),
                     action: #selector(focusShelf(_:)),
                     keyEquivalent: ""
                 )
@@ -129,6 +135,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let closeAll = NSMenuItem(title: "Clear & Close All Shelves", action: #selector(clearAndCloseAllShelves), keyEquivalent: "")
             closeAll.target = self
             menu.addItem(closeAll)
+
+            if shelfManager?.canUndoClearShelves == true {
+                let undoClear = NSMenuItem(title: "Undo Clear Shelves", action: #selector(undoClearShelves), keyEquivalent: "")
+                undoClear.target = self
+                menu.addItem(undoClear)
+            }
+        } else if shelfManager?.canUndoClearShelves == true {
+            menu.addItem(.separator())
+
+            let undoClear = NSMenuItem(title: "Undo Clear Shelves", action: #selector(undoClearShelves), keyEquivalent: "")
+            undoClear.target = self
+            menu.addItem(undoClear)
         }
 
         menu.addItem(.separator())
@@ -186,6 +204,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func clearAndCloseAllShelves() {
         shelfManager?.clearAndCloseAllShelves()
+    }
+
+    @objc private func undoClearShelves() {
+        _ = shelfManager?.undoClearShelves()
     }
 
     @objc private func toggleShelfTrigger() {

@@ -85,9 +85,17 @@ final class ShelfManager {
     private var spaceChangeObserver: NSObjectProtocol?
     private var screenParametersObserver: NSObjectProtocol?
     private var autoHideWatchdogTimer: Timer?
+    private let closedShelvesUndoBuffer: ClosedShelvesUndoBuffer
+    private var closedShelvesUndoExpirationTask: Task<Void, Never>?
 
     var hasVisibleShelves: Bool {
         shelves.contains { $0.isVisible }
+    }
+
+    var canUndoClearShelves: Bool {
+        let hasPending = closedShelvesUndoBuffer.hasPendingUndo()
+        rescheduleClosedShelvesUndoExpirationTask()
+        return hasPending
     }
 
     init(
@@ -95,6 +103,14 @@ final class ShelfManager {
         startTriggers: Bool = true
     ) {
         self.stagingRoot = stagingRoot
+        self.closedShelvesUndoBuffer = ClosedShelvesUndoBuffer(
+            maxDepth: ShelfRemovalUndoPolicy.maxClosedShelfUndoStackDepth,
+            expirationTTL: ShelfRemovalUndoPolicy.closedShelvesExpirationTTL,
+            onPurgeTemporaryFiles: { files, synchronous in
+                ShelfStore.unregisterProtectedTombstoneFiles(files)
+                ShelfStore.deleteTombstonedTemporaryFiles(files, synchronous: synchronous)
+            }
+        )
         Self.shared = self
 
         triggerEngine.onTrigger = { [weak self] event in
@@ -157,7 +173,17 @@ final class ShelfManager {
         }
     }
 
+    func purgeAllUndoHistory(synchronous: Bool = false) {
+        closedShelvesUndoExpirationTask?.cancel()
+        closedShelvesUndoExpirationTask = nil
+        closedShelvesUndoBuffer.purgeAll(synchronousCleanup: synchronous)
+        for shelf in shelves {
+            shelf.store.purgeUndoHistory(synchronous: synchronous)
+        }
+    }
+
     func shutdown() {
+        purgeAllUndoHistory(synchronous: true)
         autoHideWatchdogTimer?.invalidate()
         autoHideWatchdogTimer = nil
         if let observer = spaceChangeObserver {
@@ -642,10 +668,151 @@ final class ShelfManager {
     func clearAndCloseAllShelves() {
         FilenameTooltipController.shared.hide()
         let copy = shelves
+        let snapshots = copy.compactMap { makeClosedShelfSnapshot(from: $0) }
+        if !snapshots.isEmpty {
+            recordClosedShelvesUndo(snapshots)
+        }
         for shelf in copy {
-            shelf.store.clearAll()
+            shelf.store.purgeUndoHistory()
+            shelf.store.clearAll(recordUndo: false)
             closeShelf(id: shelf.id)
         }
+    }
+
+    @discardableResult
+    func undoClearShelves(now: Date = Date(), animateIn: Bool = true) -> [ShelfInstance] {
+        guard let undoSnapshot = closedShelvesUndoBuffer.popLatestForUndo(now: now) else {
+            rescheduleClosedShelvesUndoExpirationTask(relativeTo: now)
+            return []
+        }
+        rescheduleClosedShelvesUndoExpirationTask(relativeTo: now)
+
+        // Release closed-shelf tombstone protection for the popped snapshot; surviving items are
+        // handed straight back to the restored shelves and any unrecoverable temp copies cleaned up.
+        ShelfStore.unregisterProtectedTombstoneFiles(undoSnapshot.tombstonedTemporaryFiles)
+
+        var restoredShelves: [ShelfInstance] = []
+        var unrecoverableTempFiles: [TombstonedTemporaryFile] = []
+
+        for closed in undoSnapshot.shelves {
+            var survivingItems: [ShelfItem] = []
+            for item in closed.items {
+                if let fileURL = item.fileURL, !FileManager.default.fileExists(atPath: fileURL.path) {
+                    if let tempURL = item.temporaryFileURL {
+                        unrecoverableTempFiles.append(
+                            TombstonedTemporaryFile(
+                                fileURL: tempURL,
+                                shelfStagingDirectory: closed.sourceStagingDirectory
+                            )
+                        )
+                    }
+                    continue
+                }
+                survivingItems.append(item)
+            }
+
+            guard !survivingItems.isEmpty else {
+                unrecoverableTempFiles.append(contentsOf: closed.tombstonedTemporaryFiles)
+                continue
+            }
+
+            guard let screen = resolveScreen(forDisplayID: closed.displayID, fallbackFrame: closed.expandedFrame) else {
+                unrecoverableTempFiles.append(contentsOf: closed.tombstonedTemporaryFiles)
+                continue
+            }
+
+            let restored = restoreClosedShelf(
+                closed,
+                survivingItems: survivingItems,
+                on: screen,
+                animateIn: animateIn
+            )
+            restoredShelves.append(restored)
+        }
+
+        if !unrecoverableTempFiles.isEmpty {
+            ShelfStore.deleteTombstonedTemporaryFiles(unrecoverableTempFiles)
+        }
+
+        return restoredShelves
+    }
+
+    private func recordClosedShelvesUndo(
+        _ snapshots: [ClosedShelfSnapshot],
+        now: Date = Date(),
+        synchronousCleanup: Bool = false
+    ) {
+        guard let pushed = closedShelvesUndoBuffer.push(
+            shelves: snapshots,
+            now: now,
+            synchronousCleanup: synchronousCleanup
+        ) else {
+            return
+        }
+        ShelfStore.registerProtectedTombstoneFiles(pushed.tombstonedTemporaryFiles)
+        rescheduleClosedShelvesUndoExpirationTask(relativeTo: now)
+    }
+
+    private func rescheduleClosedShelvesUndoExpirationTask(relativeTo referenceNow: Date = Date()) {
+        closedShelvesUndoExpirationTask?.cancel()
+        closedShelvesUndoExpirationTask = nil
+        guard let nextExpiration = closedShelvesUndoBuffer.nextExpirationDate else { return }
+        let delay = max(0.05, nextExpiration.timeIntervalSince(referenceNow))
+        closedShelvesUndoExpirationTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled, let self else { return }
+            self.closedShelvesUndoExpirationTask = nil
+            _ = self.closedShelvesUndoBuffer.purgeExpired()
+            self.rescheduleClosedShelvesUndoExpirationTask()
+        }
+    }
+
+    private func displayID(for screen: NSScreen?) -> Int? {
+        guard let screen else { return nil }
+        let liveScreens = NSScreen.screens
+        guard let index = liveScreens.firstIndex(of: screen) else { return nil }
+        let descriptors = DisplayGeometry.descriptors(from: liveScreens)
+        guard descriptors.indices.contains(index) else { return nil }
+        return descriptors[index].id
+    }
+
+    private func resolveScreen(forDisplayID displayID: Int?, fallbackFrame: NSRect) -> NSScreen? {
+        let liveScreens = NSScreen.screens
+        if let displayID {
+            let descriptors = DisplayGeometry.descriptors(from: liveScreens)
+            if let index = descriptors.firstIndex(where: { $0.id == displayID }),
+               liveScreens.indices.contains(index) {
+                return liveScreens[index]
+            }
+        }
+        let center = NSPoint(x: fallbackFrame.midX, y: fallbackFrame.midY)
+        return DisplayGeometry.screen(containing: center, in: liveScreens) ?? liveScreens.first
+    }
+
+    private func makeClosedShelfSnapshot(
+        from shelf: ShelfInstance,
+        overrideItems: [ShelfItem]? = nil,
+        overrideTombstonedFiles: [TombstonedTemporaryFile]? = nil
+    ) -> ClosedShelfSnapshot? {
+        let itemsToCapture = overrideItems ?? shelf.store.items
+        guard !itemsToCapture.isEmpty else { return nil }
+        let screen = resolveScreen(for: shelf)
+        return ClosedShelfSnapshot(
+            id: shelf.id,
+            shelfNumber: shelf.store.shelfNumber,
+            customTitle: shelf.store.customTitle,
+            colorVariation: shelf.store.colorVariation,
+            assignedRandomTheme: shelf.store.assignedRandomTheme,
+            isPinned: shelf.store.isPinned,
+            isAutoHidden: shelf.isAutoHidden,
+            isDockedToEdge: shelf.isDockedToEdge,
+            dockedEdge: shelf.dockedEdge,
+            displayID: displayID(for: screen),
+            expandedFrame: shelf.expandedFrame,
+            items: itemsToCapture,
+            sourceStagingDirectory: shelf.store.stagingDirectory,
+            tombstonedTemporaryFiles: overrideTombstonedFiles
+        )
     }
 
     func focusOrToggleShelf(id: UUID) {
@@ -782,6 +949,8 @@ final class ShelfManager {
                   shelf.isDockedToEdge,
                   !shelf.isAutoHidden,
                   !shelf.isManuallyMoving,
+                  !shelf.store.isRenaming,
+                  !shelf.panel.isRenamingShelf,
                   !shelf.openedTemporarilyForDrag,
                   !shelf.isDragHovered,
                   !shelf.isDropTargeted,
@@ -810,6 +979,8 @@ final class ShelfManager {
                   shelf.isDockedToEdge,
                   !shelf.isAutoHidden,
                   !shelf.isManuallyMoving,
+                  !shelf.store.isRenaming,
+                  !shelf.panel.isRenamingShelf,
                   !shelf.openedTemporarilyForDrag,
                   !shelf.isDragHovered,
                   !shelf.isDropTargeted,
@@ -1004,6 +1175,8 @@ final class ShelfManager {
               shelf.isVisible,
               shelf.isDockedToEdge,
               !shelf.isManuallyMoving,
+              !shelf.store.isRenaming,
+              !shelf.panel.isRenamingShelf,
               !shelf.openedTemporarilyForDrag else {
             updateAutoHideWatchdog()
             return
@@ -1030,6 +1203,8 @@ final class ShelfManager {
               shelf.isDockedToEdge,
               !shelf.isAutoHidden,
               !shelf.isManuallyMoving,
+              !shelf.store.isRenaming,
+              !shelf.panel.isRenamingShelf,
               !shelf.isHovered,
               !shelf.isDragHovered,
               !shelf.isDropTargeted,
@@ -1326,6 +1501,182 @@ final class ShelfManager {
             shelf.isDockedToEdge = false
         }
 
+        bindShelfInteractions(shelf)
+
+        shelves.append(shelf)
+
+        shelf.visibilityGeneration &+= 1
+        if animateIn {
+            panel.prepareForShow()
+            let initialFrame = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? targetFrame : startFrame
+            panel.setFrame(initialFrame, display: false)
+            panel.alphaValue = 0.0
+            panel.orderFrontRegardless()
+
+            panel.animatePanelFrame(
+                to: targetFrame,
+                alpha: 1.0,
+                perceptualDuration: 0.34,
+                bounce: 0.0,
+                crossfadeOnlyWhenReduceMotion: true
+            )
+
+            if !temporaryForDrag && anchoredFrameOverride == nil {
+                scheduleAutoHideIfEligible(shelf, delay: Constants.Shelf.postDropPeekGrace)
+            }
+        }
+
+        return shelf
+    }
+
+    private func restoreClosedShelf(
+        _ snapshot: ClosedShelfSnapshot,
+        survivingItems: [ShelfItem],
+        on screen: NSScreen,
+        animateIn: Bool
+    ) -> ShelfInstance {
+        let usedIDs = Set(shelves.map(\.id))
+        let reuseOriginalID = !usedIDs.contains(snapshot.id)
+        let restoredID = reuseOriginalID ? snapshot.id : UUID()
+        let usedNumbers = Set(shelves.map { $0.store.shelfNumber })
+        let restoredNumber = usedNumbers.contains(snapshot.shelfNumber)
+            ? nextAvailableShelfNumber()
+            : snapshot.shelfNumber
+        let selectedTheme = AppSettings.shared.shelfTheme
+        let effectiveAssignedRandomTheme = selectedTheme.isRandomTheme
+            ? (snapshot.assignedRandomTheme ?? pickRandomThemeIfNeeded(for: selectedTheme))
+            : snapshot.assignedRandomTheme
+        let effectiveTheme = effectiveAssignedRandomTheme ?? selectedTheme
+
+        let store = ShelfStore(
+            id: restoredID,
+            shelfNumber: restoredNumber,
+            customTitle: snapshot.customTitle,
+            colorVariation: snapshot.colorVariation,
+            assignedRandomTheme: effectiveAssignedRandomTheme,
+            isPinned: snapshot.isPinned,
+            stagingRoot: stagingRoot
+        )
+
+        let preparedItems: [ShelfItem]
+        if reuseOriginalID {
+            preparedItems = survivingItems
+        } else {
+            preparedItems = survivingItems.map { item in
+                guard let tempURL = item.temporaryFileURL else { return item }
+                let adopted = PasteboardHandler.adoptStagedFileIfNeeded(
+                    tempURL,
+                    into: store.stagingDirectory,
+                    stagingRoot: stagingRoot
+                )
+                return ShelfItem.fromFileURL(adopted.url, isTemporaryCopy: adopted.isTemporaryCopy)
+            }
+            ShelfStore.deleteTombstonedTemporaryFiles(snapshot.tombstonedTemporaryFiles)
+        }
+        store.addMany(preparedItems)
+
+        let restoredSize = NSSize(
+            width: Constants.Shelf.width,
+            height: Constants.Shelf.preferredHeight(forItemCount: store.items.count)
+        )
+        let targetFrame: NSRect
+        if snapshot.isDockedToEdge {
+            targetFrame = computeDockedFrame(
+                size: restoredSize,
+                edge: snapshot.dockedEdge,
+                preferredCenterY: snapshot.expandedFrame.midY == 0 ? screen.visibleFrame.midY : snapshot.expandedFrame.midY,
+                on: screen,
+                excluding: store.id
+            )
+        } else {
+            let candidate = NSRect(
+                x: snapshot.expandedFrame.origin.x,
+                y: snapshot.expandedFrame.origin.y,
+                width: restoredSize.width,
+                height: restoredSize.height
+            )
+            targetFrame = DisplayGeometry.clampShelfFrame(
+                candidate,
+                toVisibleFrame: screen.visibleFrame,
+                margin: Constants.Shelf.edgeMargin
+            )
+        }
+
+        let panel = ShelfWindow(
+            shelfID: store.id,
+            stagingDirectory: store.stagingDirectory,
+            stagingRoot: store.stagingRoot,
+            contentRect: NSRect(origin: .zero, size: restoredSize),
+            theme: effectiveTheme
+        )
+
+        let shelfID = store.id
+        let vc = ShelfViewController(
+            store: store,
+            dropHighlight: panel.dropContainerView.highlightState,
+            onRequestClose: { [weak self] in
+                self?.closeShelf(id: shelfID)
+            },
+            onRequestResize: { [weak self] newHeight in
+                self?.resizeShelf(id: shelfID, height: newHeight)
+            },
+            onRequestQuickLook: { [weak self] item in
+                self?.showQuickLook(items: [item], forShelfID: shelfID, toggleIfSameItem: true)
+            },
+            onSelectionInteraction: { [weak self] in
+                self?.shelves.first(where: { $0.id == shelfID })?.panel.acquireKeyFocusForKeyboard()
+            }
+        )
+
+        panel.attachHostingView(vc.view)
+        vc.syncWindowSurfacePalette(animated: false)
+
+        let shelf = ShelfInstance(
+            store: store,
+            panel: panel,
+            viewController: vc,
+            dockedEdge: snapshot.dockedEdge,
+            dockedScreen: screen,
+            expandedFrame: targetFrame
+        )
+        shelf.isDockedToEdge = snapshot.isDockedToEdge
+        shelf.isAutoHidden = false
+        shelf.openedTemporarilyForDrag = false
+        shelf.isDismissing = false
+
+        bindShelfInteractions(shelf)
+        shelves.append(shelf)
+
+        shelf.visibilityGeneration &+= 1
+        if animateIn {
+            let startFrame = offscreenStartFrame(from: targetFrame, edge: snapshot.dockedEdge, on: screen)
+            let initialFrame = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? targetFrame : startFrame
+            panel.prepareForShow()
+            panel.setFrame(initialFrame, display: false)
+            panel.alphaValue = 0.0
+            panel.orderFrontRegardless()
+            panel.animatePanelFrame(
+                to: targetFrame,
+                alpha: 1.0,
+                perceptualDuration: 0.34,
+                bounce: 0.0,
+                crossfadeOnlyWhenReduceMotion: true
+            )
+            if snapshot.isDockedToEdge {
+                scheduleAutoHideIfEligible(shelf, delay: Constants.Shelf.postDropPeekGrace)
+            }
+        } else {
+            shelf.isAutoHidden = snapshot.isAutoHidden
+            panel.setFrame(targetFrame, display: false)
+        }
+
+        return shelf
+    }
+
+    private func bindShelfInteractions(_ shelf: ShelfInstance) {
+        let panel = shelf.panel
+        let store = shelf.store
+
         panel.onManualMoveBegan = { [weak self, weak shelf] in
             guard let self, let shelf else { return }
             self.handleShelfManualMoveBegan(shelf)
@@ -1345,6 +1696,38 @@ final class ShelfManager {
         panel.onNavigateSelection = { [weak shelf] delta in
             guard let shelf else { return }
             _ = shelf.store.moveSelection(by: delta)
+        }
+        panel.onDeleteSelection = { [weak shelf] in
+            guard let shelf else { return }
+            _ = shelf.store.removeSelectionOrFocusedItem()
+        }
+        panel.onSelectAllRequested = { [weak shelf] in
+            guard let shelf else { return }
+            shelf.store.selectAll()
+        }
+        panel.onCopyRequested = { [weak shelf] in
+            guard let shelf else { return }
+            shelf.store.copySelectionOrAllToClipboard()
+        }
+        panel.onPasteRequested = { [weak shelf] in
+            guard let shelf else { return }
+            _ = shelf.store.addFromClipboard()
+        }
+        panel.onUndoRequested = { [weak shelf] in
+            guard let shelf else { return }
+            _ = shelf.store.undoLastRemoval()
+        }
+        panel.onRenameFocusLost = { [weak shelf] in
+            guard let shelf else { return }
+            shelf.store.commitRenaming()
+        }
+        panel.onCommitInlineRename = { [weak shelf] in
+            guard let shelf else { return }
+            shelf.store.commitRenaming()
+        }
+        panel.onCancelInlineRename = { [weak shelf] in
+            guard let shelf else { return }
+            shelf.store.cancelRenaming()
         }
         panel.dropContainerView.onHoverChanged = { [weak self, weak shelf] hovering in
             guard let self, let shelf else { return }
@@ -1370,7 +1753,7 @@ final class ShelfManager {
             }
         }
 
-        var lastObservedItemIDs: [UUID] = []
+        var lastObservedItemIDs: [UUID] = store.items.map(\.id)
         store.$items
             .dropFirst()
             .sink { [weak self, weak shelf] items in
@@ -1392,12 +1775,50 @@ final class ShelfManager {
                     isTemporaryForDrag: shelf.openedTemporarilyForDrag
                 )
                 if autoCloseDecision == .dismissShelf {
+                    if let removalSnapshot = shelf.store.extractLatestRemovalForClosedShelfUndo() {
+                        let removedItems = removalSnapshot.entries.map(\.item)
+                        if let closedSnapshot = self.makeClosedShelfSnapshot(
+                            from: shelf,
+                            overrideItems: removedItems,
+                            overrideTombstonedFiles: removalSnapshot.tombstonedTemporaryFiles
+                        ) {
+                            self.recordClosedShelvesUndo([closedSnapshot])
+                            ShelfStore.unregisterProtectedTombstoneFiles(removalSnapshot.tombstonedTemporaryFiles)
+                        } else {
+                            ShelfStore.unregisterProtectedTombstoneFiles(removalSnapshot.tombstonedTemporaryFiles)
+                            ShelfStore.deleteTombstonedTemporaryFiles(removalSnapshot.tombstonedTemporaryFiles)
+                        }
+                    }
                     self.closeShelf(id: shelf.id)
                 }
             }
             .store(in: &shelf.cancellables)
 
-        // Combine `@Published` emits in `willSet`, so pass the emitted `isPinned` directly.
+        store.$isRenaming
+            .dropFirst()
+            .sink { [weak self, weak shelf] isRenaming in
+                guard let self, let shelf else { return }
+                if isRenaming {
+                    shelf.pendingAutoHideTask?.cancel()
+                    shelf.pendingAutoHideTask = nil
+                    if shelf.isAutoHidden {
+                        self.revealShelfFromAutoHide(shelf)
+                    }
+                    shelf.panel.beginInlineRename()
+                } else {
+                    shelf.panel.endInlineRename()
+                    // `@Published` emits in `willSet`; schedule auto-hide after `store.isRenaming` settles.
+                    DispatchQueue.main.async { [weak self, weak shelf] in
+                        guard let self, let shelf, !shelf.store.isRenaming, !shelf.panel.isRenamingShelf else { return }
+                        if !self.isPointInShelfOrEdgeGutter(NSEvent.mouseLocation, shelf: shelf) {
+                            shelf.isHovered = false
+                            self.scheduleAutoHideIfEligible(shelf, delay: Constants.Shelf.peekDelay)
+                        }
+                    }
+                }
+            }
+            .store(in: &shelf.cancellables)
+
         store.$isPinned
             .dropFirst()
             .sink { [weak self, weak shelf] isPinned in
@@ -1436,31 +1857,6 @@ final class ShelfManager {
                 }
             }
             .store(in: &shelf.cancellables)
-
-        shelves.append(shelf)
-
-        shelf.visibilityGeneration &+= 1
-        if animateIn {
-            panel.prepareForShow()
-            let initialFrame = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? targetFrame : startFrame
-            panel.setFrame(initialFrame, display: false)
-            panel.alphaValue = 0.0
-            panel.orderFrontRegardless()
-
-            panel.animatePanelFrame(
-                to: targetFrame,
-                alpha: 1.0,
-                perceptualDuration: 0.34,
-                bounce: 0.0,
-                crossfadeOnlyWhenReduceMotion: true
-            )
-
-            if !temporaryForDrag && anchoredFrameOverride == nil {
-                scheduleAutoHideIfEligible(shelf, delay: Constants.Shelf.postDropPeekGrace)
-            }
-        }
-
-        return shelf
     }
 
     private func presentExistingShelf(_ shelf: ShelfInstance) {

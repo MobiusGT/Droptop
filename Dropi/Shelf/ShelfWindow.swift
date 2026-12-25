@@ -92,9 +92,22 @@ final class ShelfWindow: NSPanel, QLPreviewPanelDataSource, QLPreviewPanelDelega
     var onManualMoveEnded: ((NSRect) -> Void)?
     var onQuickLookRequested: (() -> Void)?
     var onNavigateSelection: ((Int) -> Void)?
+    var onDeleteSelection: (() -> Void)?
+    var onSelectAllRequested: (() -> Void)?
+    var onCopyRequested: (() -> Void)?
+    var onPasteRequested: (() -> Void)?
+    var onUndoRequested: (() -> Void)?
+    var onRenameFocusLost: (() -> Void)?
+    var onCommitInlineRename: (() -> Void)?
+    var onCancelInlineRename: (() -> Void)?
 
     private(set) var allowsKeyStatus: Bool = false
     private(set) var allowsMainStatus: Bool = false
+    private(set) var isRenamingShelf: Bool = false
+
+    var isTextEditingActive: Bool {
+        isRenamingShelf || (firstResponder is NSText)
+    }
 
     init(
         shelfID: UUID,
@@ -181,7 +194,7 @@ final class ShelfWindow: NSPanel, QLPreviewPanelDataSource, QLPreviewPanelDelega
     }
 
     override var canBecomeKey: Bool {
-        allowsKeyStatus && isVisible && !dropContainerView.highlightState.isAutoHidden
+        (allowsKeyStatus || isRenamingShelf) && isVisible && !dropContainerView.highlightState.isAutoHidden
     }
 
     override var canBecomeMain: Bool {
@@ -192,7 +205,30 @@ final class ShelfWindow: NSPanel, QLPreviewPanelDataSource, QLPreviewPanelDelega
         guard isVisible, !dropContainerView.highlightState.isAutoHidden else { return }
         allowsKeyStatus = true
         makeKey()
-        makeFirstResponder(self)
+        if !isRenamingShelf {
+            makeFirstResponder(self)
+        }
+    }
+
+    func beginInlineRename() {
+        guard isVisible, !dropContainerView.highlightState.isAutoHidden else { return }
+        isRenamingShelf = true
+        allowsKeyStatus = true
+        makeKey()
+    }
+
+    func endInlineRename() {
+        let wasRenaming = isRenamingShelf
+        isRenamingShelf = false
+        guard wasRenaming else { return }
+        if allowsMainStatus {
+            makeFirstResponder(self)
+        } else {
+            allowsKeyStatus = false
+            if isKeyWindow {
+                resignKey()
+            }
+        }
     }
 
     func releaseKeyFocus() {
@@ -221,46 +257,176 @@ final class ShelfWindow: NSPanel, QLPreviewPanelDataSource, QLPreviewPanelDelega
     }
 
     override func resignKey() {
+        let wasRenaming = isRenamingShelf
         super.resignKey()
-        if !allowsMainStatus {
+        if wasRenaming {
+            isRenamingShelf = false
+            onRenameFocusLost?()
+        }
+        if !allowsMainStatus && !isRenamingShelf {
             allowsKeyStatus = false
         }
     }
 
-    override func keyDown(with event: NSEvent) {
-        let relevant: NSEvent.ModifierFlags = [.command, .shift, .option, .control]
-        let modifiers = event.modifierFlags.intersection(relevant)
-        guard modifiers.isEmpty else {
-            super.keyDown(with: event)
+    override func cancelOperation(_ sender: Any?) {
+        if isRenamingShelf {
+            onCancelInlineRename?()
             return
         }
+        if ShelfQuickLookController.shared.isPreviewing(shelfID: shelfID) {
+            ShelfQuickLookController.shared.closePanel(restoreShelfFocus: true)
+        } else {
+            releaseKeyFocus()
+        }
+    }
 
-        switch event.keyCode {
-        case 49: // Spacebar
-            if !event.isARepeat {
-                onQuickLookRequested?()
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard event.type == .keyDown else {
+            return super.performKeyEquivalent(with: event)
+        }
+
+        let modifiers = ShelfKeyboardModifiers(eventModifierFlags: event.modifierFlags)
+        let command = ShelfKeyboardShortcutResolver.resolve(
+            keyCode: event.keyCode,
+            charactersIgnoringModifiers: event.charactersIgnoringModifiers,
+            modifiers: modifiers,
+            isRepeat: event.isARepeat,
+            isRenamingShelf: isRenamingShelf,
+            isFieldEditorActive: firstResponder is NSText
+        )
+
+        switch command {
+        case .passThroughToTextEditor:
+            if isRenamingShelf && modifiers.isEmpty && event.keyCode == ShelfKeyboardShortcutResolver.keyCodeEscape {
+                onCancelInlineRename?()
+                return true
             }
-            return
+            if super.performKeyEquivalent(with: event) {
+                return true
+            }
+            return forwardTextEditorKeyEquivalentIfNeeded(event, modifiers: modifiers)
 
-        case 53: // Escape
+        case .selectAll:
+            onSelectAllRequested?()
+            return true
+
+        case .copy:
+            onCopyRequested?()
+            return true
+
+        case .paste:
+            onPasteRequested?()
+            return true
+
+        case .undo:
+            onUndoRequested?()
+            return true
+
+        case .ignoreRepeat:
+            return true
+
+        case .deleteSelection, .quickLook, .escape, .navigateSelection, .unhandled:
+            return super.performKeyEquivalent(with: event)
+        }
+    }
+
+    override func keyDown(with event: NSEvent) {
+        let modifiers = ShelfKeyboardModifiers(eventModifierFlags: event.modifierFlags)
+        let isFieldEditor = firstResponder is NSText
+        let command = ShelfKeyboardShortcutResolver.resolve(
+            keyCode: event.keyCode,
+            charactersIgnoringModifiers: event.charactersIgnoringModifiers,
+            modifiers: modifiers,
+            isRepeat: event.isARepeat,
+            isRenamingShelf: isRenamingShelf,
+            isFieldEditorActive: isFieldEditor
+        )
+
+        switch command {
+        case .passThroughToTextEditor:
+            if isRenamingShelf && !isFieldEditor && modifiers.isEmpty {
+                if event.keyCode == ShelfKeyboardShortcutResolver.keyCodeEscape {
+                    onCancelInlineRename?()
+                    return
+                }
+                if event.keyCode == ShelfKeyboardShortcutResolver.keyCodeReturn
+                    || event.keyCode == ShelfKeyboardShortcutResolver.keyCodeEnterKeypad {
+                    onCommitInlineRename?()
+                    return
+                }
+            }
+            super.keyDown(with: event)
+
+        case .deleteSelection:
+            onDeleteSelection?()
+
+        case .selectAll:
+            onSelectAllRequested?()
+
+        case .copy:
+            onCopyRequested?()
+
+        case .paste:
+            onPasteRequested?()
+
+        case .undo:
+            onUndoRequested?()
+
+        case .quickLook:
+            onQuickLookRequested?()
+
+        case .escape:
             if ShelfQuickLookController.shared.isPreviewing(shelfID: shelfID) {
                 ShelfQuickLookController.shared.closePanel(restoreShelfFocus: true)
             } else {
                 releaseKeyFocus()
             }
+
+        case .navigateSelection(let delta):
+            onNavigateSelection?(delta)
+
+        case .ignoreRepeat:
             return
 
-        case 123, 126: // Left / Up arrows
-            onNavigateSelection?(-1)
-            return
-
-        case 124, 125: // Right / Down arrows
-            onNavigateSelection?(1)
-            return
-
-        default:
+        case .unhandled:
             super.keyDown(with: event)
         }
+    }
+
+    /// Ensures standard text-editing shortcuts (`⌘A`/`⌘C`/`⌘V`/`⌘X`/`⌘Z`/`⇧⌘Z`) reach the active
+    /// `NSTextView` field editor even while this `.nonactivatingPanel` belongs to an `.accessory` app.
+    private func forwardTextEditorKeyEquivalentIfNeeded(
+        _ event: NSEvent,
+        modifiers: ShelfKeyboardModifiers
+    ) -> Bool {
+        guard let textView = firstResponder as? NSTextView else { return false }
+        let key = event.charactersIgnoringModifiers?.lowercased()
+        if modifiers == .command {
+            switch key {
+            case "a":
+                textView.selectAll(nil)
+                return true
+            case "c":
+                textView.copy(nil)
+                return true
+            case "v":
+                textView.paste(nil)
+                return true
+            case "x":
+                textView.cut(nil)
+                return true
+            case "z":
+                textView.undoManager?.undo()
+                return true
+            default:
+                return false
+            }
+        }
+        if modifiers == [.command, .shift], key == "z" {
+            textView.undoManager?.redo()
+            return true
+        }
+        return false
     }
 
     // MARK: - QLPreviewPanelController
@@ -506,6 +672,10 @@ final class ShelfWindow: NSPanel, QLPreviewPanelDataSource, QLPreviewPanelDelega
     /// Always called BEFORE any hide/slide-out animation so macOS 26 CoreDragMessageHandler
     /// never delivers a reentrant drag-enter message to a disappearing window.
     func prepareForHide() {
+        if isRenamingShelf {
+            isRenamingShelf = false
+            onRenameFocusLost?()
+        }
         ShelfQuickLookController.shared.closeIfShowing(forShelfID: shelfID)
         endQuickLookControlFocus()
         releaseKeyFocus()
@@ -528,6 +698,14 @@ final class ShelfWindow: NSPanel, QLPreviewPanelDataSource, QLPreviewPanelDelega
         onManualMoveEnded = nil
         onQuickLookRequested = nil
         onNavigateSelection = nil
+        onDeleteSelection = nil
+        onSelectAllRequested = nil
+        onCopyRequested = nil
+        onPasteRequested = nil
+        onUndoRequested = nil
+        onRenameFocusLost = nil
+        onCommitInlineRename = nil
+        onCancelInlineRename = nil
         dropContainerView.onItemsDropped = nil
         dropContainerView.onHoverChanged = nil
         dropContainerView.onDragHoverChanged = nil

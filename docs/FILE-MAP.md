@@ -12,7 +12,8 @@
 | Models | `Dropi/Models/ShelfAutoClosePolicy.swift` | `ShelfAutoCloseStateMachine`, `TemporaryEmptyShelfPolicy`, `TemporaryShelfSnapshot` (single empty shelf, pull-away) |
 | Models | `Dropi/Models/ShelfDragLogic.swift` | `ShelfDragOperationResolver`, `ShelfStackPayloadPlanner`, `ShelfDragIntent` |
 | Models | `Dropi/Models/ShelfItem.swift` | `ShelfItem`, `ShelfItemKind`, `LazyImagePasteboardDataProvider` |
-| Models | `Dropi/Models/ShelfStore.swift` | `ShelfStore` — in-memory items, pinning, staging dir lifecycle, `pruneRetained` |
+| Models | `Dropi/Models/ShelfRemovalUndo.swift` | `ShelfTitleFormatter`, `ShelfKeyboardShortcutResolver`, `ShelfRemovalUndoBuffer`, `ClosedShelvesUndoBuffer` |
+| Models | `Dropi/Models/ShelfStore.swift` | `ShelfStore` — items, custom titles/inline rename, undo tombstones, staging dir lifecycle |
 | Models | `Dropi/Models/ShelfTheme.swift` | `ShelfTheme`, `ResolvedShelfPalette`, `AutoHideTabStyle`, `ShelfThemeRandomPicker` |
 | Shelf | `Dropi/Shelf/ShelfManager.swift` | `ShelfManager`, `ShelfInstance` — create/show/hide shelves, `showForEdgeDrag`, `handleExternalDragMoved`, `dismissTemporaryEmptyShelves` |
 | Shelf | `Dropi/Shelf/ShelfWindow.swift` | `ShelfWindow` (`NSPanel`), `ShelfGlassSurfaceView` — key handling, arrow navigation |
@@ -39,10 +40,10 @@
 | Views | `Dropi/Views/FilenameTooltipWindow.swift` | `FilenameTooltipController`, `FilenameTooltipLayout` |
 | Views | `Dropi/Views/DropZoneView.swift`, `AutoHideTabView.swift`, `HoverDarkenModifier.swift` | Empty drop zone, auto-hide tab, hover darkening |
 | Tests | `DropiTests/DisplayGeometryTests.swift` | Swift Testing: geometry, seam lock, sensitivity, 20% glow, `TemporaryEmptyShelfPolicy` |
-| Tests | `DropiTests/ShelfInteractionTests.swift`, `UtilityFeaturesTests.swift` | Drag logic, auto-close, hotkey, archive, demo seed |
+| Tests | `DropiTests/ShelfInteractionTests.swift`, `ShelfCoreUpgradesTests.swift`, `UtilityFeaturesTests.swift` | Drag/auto-close, named shelves, removal undo, shortcuts, archive, demo seed |
 | Tests | `DropiTests/ShelfQuickLookTests.swift`, `PerformanceReliabilityTests.swift` | Quick Look navigation, perf/reliability (XCTest) |
 | Tests | `DropiTests/Pasteboard*`, `PromiseWrite*`, `Staged*`, `StagingSecurityTests.swift` | Pasteboard extraction, promises, staging ownership/security |
-| Project | `Dropi.xcodeproj/project.pbxproj` | `PRODUCT_NAME = "Laplace's Box"`, module `Droptop`, arm64, macOS 27.0, 1.0.1 |
+| Project | `Dropi.xcodeproj/project.pbxproj` | `PRODUCT_NAME = "Laplace's Box"`, module `Droptop`, arm64, macOS 27.0, 1.1.0 |
 | Project | `Dropi.xcodeproj/xcshareddata/xcschemes/Dropi.xcscheme` | Shared scheme, `BuildableName = "Laplace's Box.app"` + `DropiTests.xctest` |
 | CI | `.github/workflows/release.yml` | Manual release: test → Release arm64 → ad-hoc sign → DMG → `gh release` |
 | DMG | `scripts/dmg/generate_background.py` | Pillow @1x/@2x background + Retina TIFF (`--app-name`, `--tiff`) |

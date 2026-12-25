@@ -150,9 +150,16 @@ final class StagedFileOwnershipTests: XCTestCase {
         XCTAssertEqual(shelf.items.count, 1)
         XCTAssertTrue(FileManager.default.fileExists(atPath: draggedFile.path))
 
-        // Explicitly remove the second item -> deleted immediately.
+        // Explicitly remove the second item -> tombstoned for Undo until expired/purged.
         shelf.remove(discardedItem)
         ShelfStore.waitForPendingCleanup()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: discardedFile.path))
+
+        // Once the undo tombstone expires, the discarded temporary copy and its empty batch dir are deleted.
+        shelf.purgeExpiredUndoHistory(
+            now: Date().addingTimeInterval(ShelfRemovalUndoPolicy.defaultExpirationTTL + 1),
+            synchronous: true
+        )
         XCTAssertFalse(FileManager.default.fileExists(atPath: discardedFile.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: batchDiscarded.path))
 

@@ -37,11 +37,18 @@ struct ShelfContentView: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @FocusState private var isRenameFieldFocused: Bool
 
     let onRequestClose: () -> Void
     let onRequestResize: (CGFloat) -> Void
     let onRequestQuickLook: (ShelfItem) -> Void
     let onSelectionInteraction: () -> Void
+
+    private var desiredShelfHeight: CGFloat {
+        let base = Constants.Shelf.preferredHeight(forItemCount: store.items.count)
+        guard store.activeUndoBanner != nil else { return base }
+        return min(base + 34, Constants.Shelf.maxPopulatedHeight)
+    }
 
     private var activeTheme: ShelfTheme {
         store.effectiveTheme(for: settings.shelfTheme)
@@ -147,10 +154,40 @@ struct ShelfContentView: View {
         .animation(ShelfMotion.chrome(reduceMotion: reduceMotion), value: isAutoHidden)
         .animation(ShelfMotion.chrome(reduceMotion: reduceMotion), value: activeTheme)
         .animation(ShelfMotion.chrome(reduceMotion: reduceMotion), value: settings.colorVariationLevel)
-        .onChange(of: store.items.count) { _, newCount in
+        .onChange(of: store.items.count) { _, _ in
             rowHover.pruneHover(validItemIDs: Set(store.items.map(\.id)))
             rowHover.scheduleReconcile()
-            onRequestResize(Constants.Shelf.preferredHeight(forItemCount: newCount))
+            onRequestResize(desiredShelfHeight)
+        }
+        .onChange(of: store.activeUndoBanner?.id) { _, _ in
+            onRequestResize(desiredShelfHeight)
+        }
+        .onChange(of: rowHover.hoveredItemID) { _, newID in
+            store.highlightedItemID = newID
+        }
+        .onChange(of: store.isRenaming) { _, renaming in
+            if renaming {
+                DispatchQueue.main.async {
+                    if store.isRenaming {
+                        isRenameFieldFocused = true
+                    }
+                }
+            } else {
+                isRenameFieldFocused = false
+            }
+        }
+        .onChange(of: isRenameFieldFocused) { wasFocused, isFocused in
+            if isFocused && store.isRenaming {
+                if !store.renameDraft.isEmpty {
+                    DispatchQueue.main.async {
+                        if store.isRenaming {
+                            (NSApp.keyWindow?.firstResponder as? NSTextView)?.selectAll(nil)
+                        }
+                    }
+                }
+            } else if wasFocused && !isFocused && store.isRenaming {
+                store.commitRenaming()
+            }
         }
         .onChange(of: dropHighlight.isPointerInsideShelf) { _, inside in
             if !inside {
@@ -160,6 +197,9 @@ struct ShelfContentView: View {
         .onChange(of: dropHighlight.isAutoHidden) { _, hidden in
             if hidden {
                 rowHover.clearHover()
+                if store.isRenaming {
+                    store.commitRenaming()
+                }
             }
         }
         .onChange(of: dropHighlight.isDropTargeted) { _, targeted in
@@ -175,6 +215,15 @@ struct ShelfContentView: View {
         VStack(spacing: 0) {
             headerBar(palette: palette)
 
+            if let banner = store.activeUndoBanner {
+                undoBanner(banner, palette: palette)
+                    .transition(
+                        reduceMotion
+                            ? .opacity
+                            : .move(edge: .top).combined(with: .opacity)
+                    )
+            }
+
             if store.items.isEmpty {
                 VStack(spacing: 4) {
                     DropZoneView(isDropTargeted: dropHighlight.isDropTargeted, palette: palette)
@@ -183,6 +232,7 @@ struct ShelfContentView: View {
                         Spacer()
                         Button {
                             _ = store.addFromClipboard()
+                            onSelectionInteraction()
                         } label: {
                             Label("Paste", systemImage: "doc.on.clipboard")
                                 .font(.system(size: 11, weight: .medium))
@@ -227,6 +277,82 @@ struct ShelfContentView: View {
             }
         }
         .animation(ShelfMotion.interactive(reduceMotion: reduceMotion), value: store.items.isEmpty)
+        .animation(ShelfMotion.chrome(reduceMotion: reduceMotion), value: store.activeUndoBanner?.id)
+    }
+
+    private func undoBanner(_ banner: ShelfUndoBannerState, palette: ResolvedShelfPalette) -> some View {
+        let bannerShape = RoundedRectangle(cornerRadius: 9, style: .continuous)
+        return HStack(spacing: 6) {
+            Image(systemName: "arrow.uturn.backward.circle.fill")
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(palette.secondaryTextColor)
+
+            Text(banner.message)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(palette.primaryTextColor)
+                .lineLimit(1)
+
+            Spacer(minLength: 0)
+
+            Button {
+                _ = store.undoLastRemoval()
+                onSelectionInteraction()
+            } label: {
+                Text("Undo")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(palette.accentForegroundColor)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 3)
+                    .background {
+                        Capsule()
+                            .fill(reduceTransparency ? palette.accentColor : .clear)
+                    }
+                    .overlay {
+                        Capsule()
+                            .strokeBorder(
+                                reduceTransparency ? palette.accentColor : .clear,
+                                lineWidth: 0.75
+                            )
+                    }
+                    .glassEffect(
+                        reduceTransparency
+                            ? .identity
+                            : .regular.tint(palette.prominentGlassTint).interactive(),
+                        in: .capsule
+                    )
+                    .glassEffectID("undoBannerAction", in: shelfGlassNamespace)
+                    .glassEffectTransition(glassTransition)
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Undo \(banner.message)")
+            .help("Undo removal (⌘Z)")
+
+            Button {
+                store.dismissUndoBanner()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(palette.tertiaryTextColor)
+                    .frame(width: 18, height: 18)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss undo banner")
+            .help("Dismiss")
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background {
+            bannerShape.fill(palette.controlFill)
+        }
+        .overlay {
+            bannerShape
+                .strokeBorder(palette.borderColor, lineWidth: 0.75)
+                .allowsHitTesting(false)
+        }
+        .padding(.horizontal, Constants.Shelf.padding)
+        .padding(.bottom, 6)
     }
 
     private func themeDivider(palette: ResolvedShelfPalette) -> some View {
@@ -274,47 +400,97 @@ struct ShelfContentView: View {
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(palette.tertiaryTextColor)
 
-                Text(store.title)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(palette.primaryTextColor)
-
-                if !store.items.isEmpty {
-                    Text(store.items.count == 1 ? "1 Item" : store.items.dropshelfSummaryLabel)
-                        .font(.system(size: 11, weight: .medium))
-                        .contentTransition(.numericText())
+                if store.isRenaming {
+                    let fieldShape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    TextField(store.defaultTitle, text: $store.renameDraft)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(palette.primaryTextColor)
+                        .lineLimit(1)
+                        .focused($isRenameFieldFocused)
+                        .onSubmit {
+                            store.commitRenaming()
+                        }
+                        .onExitCommand {
+                            store.cancelRenaming()
+                        }
                         .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
+                        .padding(.vertical, 3)
+                        .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
                         .background {
-                            Capsule()
-                                .fill(reduceTransparency ? palette.controlFill : .clear)
+                            fieldShape.fill(reduceTransparency ? palette.controlFill : .clear)
                         }
                         .overlay {
-                            Capsule()
+                            fieldShape
                                 .strokeBorder(
-                                    reduceTransparency ? palette.borderColor : .clear,
-                                    lineWidth: 0.75
+                                    palette.accentColor.opacity(reduceTransparency ? 0.85 : 0.72),
+                                    lineWidth: 1.0
                                 )
+                                .allowsHitTesting(false)
                         }
                         .glassEffect(
                             reduceTransparency
                                 ? .identity
                                 : .regular.tint(palette.controlGlassTint),
-                            in: .capsule
+                            in: fieldShape
                         )
-                        .glassEffectID("itemCount", in: shelfGlassNamespace)
+                        .glassEffectID("shelfTitleField", in: shelfGlassNamespace)
                         .glassEffectTransition(glassTransition)
+                        .accessibilityLabel("Shelf name")
+                } else {
+                    Text(store.displayTitle)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(palette.primaryTextColor)
                         .lineLimit(1)
-                }
+                        .truncationMode(.tail)
 
-                Spacer(minLength: 0)
+                    if !store.items.isEmpty {
+                        Text(store.items.count == 1 ? "1 Item" : store.items.dropshelfSummaryLabel)
+                            .font(.system(size: 11, weight: .medium))
+                            .contentTransition(.numericText())
+                            .foregroundStyle(palette.primaryTextColor)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background {
+                                Capsule()
+                                    .fill(reduceTransparency ? palette.controlFill : .clear)
+                            }
+                            .overlay {
+                                Capsule()
+                                    .strokeBorder(
+                                        reduceTransparency ? palette.borderColor : .clear,
+                                        lineWidth: 0.75
+                                    )
+                            }
+                            .glassEffect(
+                                reduceTransparency
+                                    ? .identity
+                                    : .regular.tint(palette.controlGlassTint),
+                                in: .capsule
+                            )
+                            .glassEffectID("itemCount", in: shelfGlassNamespace)
+                            .glassEffectTransition(glassTransition)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+
+                    Spacer(minLength: 0)
+                }
             }
             .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
             .contentShape(Rectangle())
             .overlay {
-                WindowDragGesture()
+                if !store.isRenaming {
+                    WindowDragGesture {
+                        store.beginRenaming()
+                    }
+                }
             }
-            .help("Drag up/down to reposition, or past the center of the screen to switch sides")
+            .help(
+                store.isRenaming
+                    ? "Press Return to save shelf name, or Escape to cancel"
+                    : "Drag up/down to reposition, or past the center of the screen to switch sides · Double-click to rename"
+            )
 
             Button {
                 store.togglePinned()
@@ -367,6 +543,7 @@ struct ShelfContentView: View {
         .padding(.horizontal, Constants.Shelf.padding)
         .padding(.vertical, 7)
         .animation(ShelfMotion.morph(reduceMotion: reduceMotion), value: store.items.count)
+        .animation(ShelfMotion.chrome(reduceMotion: reduceMotion), value: store.isRenaming)
     }
 
     // MARK: - Selection Toolbar
@@ -467,6 +644,7 @@ struct ShelfContentView: View {
                 } else {
                     store.removeSelected()
                 }
+                onSelectionInteraction()
             } label: {
                 Image(systemName: "trash")
                     .font(.system(size: 11, weight: .medium))
@@ -542,6 +720,7 @@ struct ShelfContentView: View {
                         },
                         onRemove: {
                             store.remove(item)
+                            onSelectionInteraction()
                         },
                         onSelectAll: {
                             store.selectAll()
@@ -552,6 +731,7 @@ struct ShelfContentView: View {
                         },
                         onClearShelf: {
                             store.clearAll()
+                            onSelectionInteraction()
                         }
                     )
                     .transition(
@@ -732,8 +912,17 @@ private struct ShelfDragPillView: View {
 // MARK: - Custom Window Drag Handle (Zero macOS Half-Screen Window Tiling!)
 
 struct WindowDragGesture: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSView { WindowDragView() }
-    func updateNSView(_ nsView: NSView, context: Context) {}
+    var onDoubleClick: (() -> Void)? = nil
+
+    func makeNSView(context: Context) -> NSView {
+        let view = WindowDragView()
+        view.onDoubleClick = onDoubleClick
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        (nsView as? WindowDragView)?.onDoubleClick = onDoubleClick
+    }
 }
 
 /// Manually tracks mouseDragged and updates `window.setFrameOrigin` directly instead of calling
@@ -741,10 +930,12 @@ struct WindowDragGesture: NSViewRepresentable {
 /// overlay from ever activating when dragging shelves near screen edges, and guarantees 100%
 /// consistent cross-screen side switching when crossing the horizontal halfway line.
 private final class WindowDragView: NSView {
+    var onDoubleClick: (() -> Void)?
     private var dragStartMouse: NSPoint?
     private var dragStartOrigin: NSPoint?
     private var didBeginDrag = false
     private var didPushCursor = false
+    private var pendingDoubleClick = false
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
         true
@@ -757,6 +948,14 @@ private final class WindowDragView: NSView {
     override func mouseDown(with event: NSEvent) {
         guard let window else { return }
         FilenameTooltipController.shared.hide()
+        if event.clickCount == 2, onDoubleClick != nil {
+            pendingDoubleClick = true
+            dragStartMouse = nil
+            dragStartOrigin = nil
+            didBeginDrag = false
+            return
+        }
+        pendingDoubleClick = false
         dragStartMouse = NSEvent.mouseLocation
         dragStartOrigin = window.frame.origin
         didBeginDrag = false
@@ -775,6 +974,7 @@ private final class WindowDragView: NSView {
         if !didBeginDrag {
             guard hypot(dx, dy) >= 2.0 else { return }
             didBeginDrag = true
+            pendingDoubleClick = false
             (window as? ShelfWindow)?.onManualMoveBegan?()
         }
 
@@ -784,6 +984,8 @@ private final class WindowDragView: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        let shouldTriggerDoubleClick = pendingDoubleClick && !didBeginDrag
+        pendingDoubleClick = false
         let wasDragging = didBeginDrag
         dragStartMouse = nil
         dragStartOrigin = nil
@@ -791,6 +993,11 @@ private final class WindowDragView: NSView {
         if didPushCursor {
             NSCursor.pop()
             didPushCursor = false
+        }
+
+        if shouldTriggerDoubleClick {
+            onDoubleClick?()
+            return
         }
 
         if wasDragging, let shelfWindow = window as? ShelfWindow {
