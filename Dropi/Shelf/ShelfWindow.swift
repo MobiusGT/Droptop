@@ -100,6 +100,7 @@ final class ShelfWindow: NSPanel, QLPreviewPanelDataSource, QLPreviewPanelDelega
     var onRenameFocusLost: (() -> Void)?
     var onCommitInlineRename: (() -> Void)?
     var onCancelInlineRename: (() -> Void)?
+    var onHideRequested: (() -> Void)?
 
     private(set) var allowsKeyStatus: Bool = false
     private(set) var allowsMainStatus: Bool = false
@@ -657,6 +658,67 @@ final class ShelfWindow: NSPanel, QLPreviewPanelDataSource, QLPreviewPanelDelega
         })
     }
 
+    /// Slides the shelf smoothly horizontally into `targetFrame` from `startFrame` using
+    /// critically damped deceleration (`bounce: 0.0`). When Reduce Motion is enabled, uses
+    /// a fast opacity crossfade in place with zero horizontal travel, restoring `alphaValue == 1.0`.
+    func slideInFromEdge(
+        startFrame: NSRect,
+        targetFrame: NSRect,
+        isSharedEdge: Bool,
+        perceptualDuration: TimeInterval = ShelfEdgeSlideGeometry.slideInDuration,
+        completion: (@MainActor () -> Void)? = nil
+    ) {
+        prepareForShow()
+        animations = [:]
+
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if reduceMotion {
+            setFrame(targetFrame, display: false)
+            alphaValue = 0.0
+            orderFrontRegardless()
+        } else {
+            setFrame(startFrame, display: false)
+            alphaValue = isSharedEdge ? 0.0 : 1.0
+            orderFrontRegardless()
+        }
+
+        animatePanelFrame(
+            to: targetFrame,
+            alpha: 1.0,
+            perceptualDuration: perceptualDuration,
+            bounce: 0.0,
+            crossfadeOnlyWhenReduceMotion: true,
+            completion: { [weak self] in
+                self?.alphaValue = 1.0
+                completion?()
+            }
+        )
+    }
+
+    /// Slides the shelf smoothly horizontally off its docked screen edge toward `endFrame`
+    /// using critically damped deceleration (`bounce: 0.0`), or fast opacity crossfade when
+    /// Reduce Motion is enabled. Calls `prepareForHide()` up front to keep CoreDrag safe.
+    func slideOutToEdge(
+        endFrame: NSRect,
+        isSharedEdge: Bool,
+        perceptualDuration: TimeInterval = ShelfEdgeSlideGeometry.slideOutDuration,
+        completion: (@MainActor () -> Void)? = nil
+    ) {
+        prepareForHide()
+
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let targetAlpha: CGFloat = (reduceMotion || isSharedEdge) ? 0.0 : 1.0
+
+        animatePanelFrame(
+            to: endFrame,
+            alpha: targetAlpha,
+            perceptualDuration: perceptualDuration,
+            bounce: 0.0,
+            crossfadeOnlyWhenReduceMotion: true,
+            completion: completion
+        )
+    }
+
     func ensureSpacesCollectionBehavior() {
         if collectionBehavior != Self.shelfCollectionBehavior {
             collectionBehavior = Self.shelfCollectionBehavior
@@ -706,6 +768,7 @@ final class ShelfWindow: NSPanel, QLPreviewPanelDataSource, QLPreviewPanelDelega
         onRenameFocusLost = nil
         onCommitInlineRename = nil
         onCancelInlineRename = nil
+        onHideRequested = nil
         dropContainerView.onItemsDropped = nil
         dropContainerView.onHoverChanged = nil
         dropContainerView.onDragHoverChanged = nil

@@ -14,6 +14,7 @@ final class EdgeTrigger: ShelfTrigger {
     }
 
     var isEnabled: Bool = true
+    var isDisplaySuppressed: ((Int) -> Bool)?
     var onTrigger: ((TriggerEvent) -> Void)?
     var onDragMoved: ((NSPoint) -> Void)?
     var onDragEnded: ((Bool) -> Void)?
@@ -79,6 +80,22 @@ final class EdgeTrigger: ShelfTrigger {
         cancelDwellTimer()
         hideIndicators(immediate: true)
         dwellDetector.reset()
+    }
+
+    /// Immediately clears any active edge glow or pending dwell timer on displays that just
+    /// became suppressed by a blacklisted full-screen app, leaving other displays untouched.
+    func handleSuppressedDisplaysChanged(_ suppressedDisplayIDs: Set<Int>) {
+        if let activeID = activeIndicatorDisplayID, suppressedDisplayIDs.contains(activeID) {
+            hideIndicators(immediate: true)
+        }
+        if let pendingID = pendingTimerDisplayID, suppressedDisplayIDs.contains(pendingID) {
+            cancelDwellTimer()
+            dwellDetector.cancelPendingDwell()
+        }
+    }
+
+    private func displayIsSuppressed(_ displayID: Int) -> Bool {
+        isDisplaySuppressed?(displayID) ?? false
     }
 
     /// Recalculates per-display edge geometry cleanly and clears any stale pending dwell state.
@@ -229,10 +246,20 @@ final class EdgeTrigger: ShelfTrigger {
             cancelDwellTimer()
             updateEdgeIndicator(at: location, pendingHit: nil)
         case .pending(let hit, let remainingDwell):
+            if displayIsSuppressed(hit.displayID) {
+                cancelDwellTimer()
+                dwellDetector.cancelPendingDwell()
+                hideIndicators(immediate: true)
+                return
+            }
             scheduleDwellTimer(for: hit, remainingDwell: remainingDwell, now: now)
             updateEdgeIndicator(at: location, pendingHit: hit)
         case .triggered(let hit):
             cancelDwellTimer()
+            if displayIsSuppressed(hit.displayID) {
+                hideIndicators(immediate: true)
+                return
+            }
             fireTrigger(for: hit, at: location)
         }
     }
@@ -328,8 +355,17 @@ final class EdgeTrigger: ShelfTrigger {
 
         switch action {
         case .triggered(let hit):
+            if displayIsSuppressed(hit.displayID) {
+                hideIndicators(immediate: true)
+                return
+            }
             fireTrigger(for: hit, at: currentLocation)
         case .pending(let hit, let remainingDwell):
+            if displayIsSuppressed(hit.displayID) {
+                dwellDetector.cancelPendingDwell()
+                hideIndicators(immediate: true)
+                return
+            }
             scheduleDwellTimer(for: hit, remainingDwell: remainingDwell, now: fireTime)
             updateEdgeIndicator(at: currentLocation, pendingHit: hit)
         case .none:
@@ -338,6 +374,10 @@ final class EdgeTrigger: ShelfTrigger {
     }
 
     private func fireTrigger(for hit: EdgeHit, at location: NSPoint) {
+        guard !displayIsSuppressed(hit.displayID) else {
+            hideIndicators(immediate: true)
+            return
+        }
         let liveScreens = NSScreen.screens
         let matchedScreen = cachedScreens
             .first(where: { $0.descriptor.id == hit.displayID })?
@@ -395,8 +435,9 @@ final class EdgeTrigger: ShelfTrigger {
         }
 
         guard let glow = resolvedGlow,
+              !displayIsSuppressed(glow.displayID),
               let metrics = cachedMetrics(forDisplayID: glow.displayID) else {
-            hideIndicators(immediate: false)
+            hideIndicators(immediate: resolvedGlow.map { displayIsSuppressed($0.displayID) } ?? false)
             return
         }
 

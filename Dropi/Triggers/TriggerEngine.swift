@@ -37,6 +37,19 @@ final class TriggerEngine {
         }
     }
 
+    /// Lightweight per-display suppression predicate forwarded to `EdgeTrigger` so displays
+    /// hosting a blacklisted full-screen app pause edge spawning and edge glow without affecting
+    /// other displays.
+    var isDisplaySuppressed: ((Int) -> Bool)? {
+        didSet {
+            edge.isDisplaySuppressed = isDisplaySuppressed
+        }
+    }
+
+    func notifySuppressedDisplaysChanged(_ suppressedDisplayIDs: Set<Int>) {
+        edge.handleSuppressedDisplaysChanged(suppressedDisplayIDs)
+    }
+
     func start() {
         guard !isStarted else { return }
         isStarted = true

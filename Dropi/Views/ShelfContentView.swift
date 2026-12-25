@@ -43,6 +43,7 @@ struct ShelfContentView: View {
     let onRequestResize: (CGFloat) -> Void
     let onRequestQuickLook: (ShelfItem) -> Void
     let onSelectionInteraction: () -> Void
+    var onRequestHide: (() -> Void)? = nil
 
     private var desiredShelfHeight: CGFloat {
         let base = Constants.Shelf.preferredHeight(forItemCount: store.items.count)
@@ -493,6 +494,42 @@ struct ShelfContentView: View {
             )
 
             Button {
+                if let onRequestHide {
+                    onRequestHide()
+                } else {
+                    ShelfManager.shared?.hideShelfManually(id: store.id)
+                }
+            } label: {
+                Image(systemName: "eye.slash")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(palette.primaryTextColor)
+                    .frame(width: 24, height: 24)
+                    .background {
+                        Circle()
+                            .fill(reduceTransparency ? palette.controlFill : .clear)
+                    }
+                    .overlay {
+                        Circle()
+                            .strokeBorder(
+                                reduceTransparency ? palette.borderColor : .clear,
+                                lineWidth: 0.75
+                            )
+                    }
+                    .glassEffect(
+                        reduceTransparency
+                            ? .identity
+                            : .regular.tint(palette.controlGlassTint).interactive(),
+                        in: .circle
+                    )
+                    .glassEffectID("hideButton", in: shelfGlassNamespace)
+                    .glassEffectTransition(glassTransition)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Hide shelf")
+            .help("Hide Shelf")
+
+            Button {
                 store.togglePinned()
             } label: {
                 // Keep `.rotationEffect` strictly on the inner glyph — never on the glass view itself.
@@ -637,43 +674,6 @@ struct ShelfContentView: View {
                 .accessibilityLabel(store.selectedIDs.isEmpty ? "Copy all items" : "Copy selected items")
                 .help(store.selectedIDs.isEmpty ? "Copy all items" : "Copy selected items")
             }
-
-            Button {
-                if store.selectedIDs.isEmpty {
-                    store.clearAll()
-                } else {
-                    store.removeSelected()
-                }
-                onSelectionInteraction()
-            } label: {
-                Image(systemName: "trash")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(palette.primaryTextColor)
-                    .frame(width: 24, height: 24)
-                    .background {
-                        Circle()
-                            .fill(reduceTransparency ? palette.controlFill : .clear)
-                    }
-                    .overlay {
-                        Circle()
-                            .strokeBorder(
-                                reduceTransparency ? palette.borderColor : .clear,
-                                lineWidth: 0.75
-                            )
-                    }
-                    .glassEffect(
-                        reduceTransparency
-                            ? .identity
-                            : .regular.tint(palette.controlGlassTint).interactive(),
-                        in: .circle
-                    )
-                    .glassEffectID("clearButton", in: shelfGlassNamespace)
-                    .glassEffectTransition(glassTransition)
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(store.selectedIDs.isEmpty ? "Clear this shelf" : "Remove selected items")
-            .help(store.selectedIDs.isEmpty ? "Clear this shelf" : "Remove selected items")
         }
         .padding(.horizontal, Constants.Shelf.padding)
         .padding(.vertical, 6)

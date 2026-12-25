@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import CoreGraphics
 import Foundation
 import QuartzCore
 
@@ -23,6 +24,8 @@ final class ShelfInstance {
             panel.dropContainerView.highlightState.isAutoHidden = isAutoHidden
         }
     }
+    var isManuallyHidden: Bool = false
+    var isSuppressedByFullscreenBlacklist: Bool = false
     var isManuallyMoving: Bool = false
     var isHovered: Bool = false
     var isDragHovered: Bool = false
@@ -58,6 +61,13 @@ final class ShelfInstance {
         panel.isVisible
     }
 
+    var visibilityState: ShelfVisibilityState {
+        ShelfVisibilityState(
+            isManuallyHidden: isManuallyHidden,
+            isSuppressedByFullscreenBlacklist: isSuppressedByFullscreenBlacklist
+        )
+    }
+
     var isDropTargeted: Bool {
         panel.dropContainerView.highlightState.isDropTargeted
     }
@@ -80,16 +90,35 @@ final class ShelfManager {
     private var snapPreviewEdge: ScreenEdge?
     private var snapPreviewScreen: NSScreen?
 
-    // Virtual Desktop (Space), display reconfiguration & hover reconciliation so open shelves
-    // stay clamped inside live displays and NEVER stay stuck expanded after switching Spaces.
+    // Virtual Desktop (Space), app activation, display reconfiguration & hover reconciliation so
+    // open shelves stay clamped inside live displays, obey per-display full-screen blacklists,
+    // and slide smoothly on Space transitions.
     private var spaceChangeObserver: NSObjectProtocol?
+    private var appActivationObserver: NSObjectProtocol?
     private var screenParametersObserver: NSObjectProtocol?
+    private var spaceSettleWorkItem: DispatchWorkItem?
+    private var blacklistFollowUpWorkItem: DispatchWorkItem?
+    private(set) var suppressedDisplayIDs: Set<Int> = []
     private var autoHideWatchdogTimer: Timer?
     private let closedShelvesUndoBuffer: ClosedShelvesUndoBuffer
     private var closedShelvesUndoExpirationTask: Task<Void, Never>?
 
     var hasVisibleShelves: Bool {
         shelves.contains { $0.isVisible }
+    }
+
+    var menuBarUnhidePlan: ShelfMenuBarUnhidePlan {
+        let summaries = shelves
+            .filter { !$0.isDismissing }
+            .map { shelf in
+                ShelfMenuBarSummary(
+                    id: shelf.id,
+                    shelfNumber: shelf.store.shelfNumber,
+                    customTitle: shelf.store.customTitle,
+                    visibility: shelf.visibilityState
+                )
+            }
+        return ShelfMenuBarUnhidePlanner.plan(for: summaries)
     }
 
     var canUndoClearShelves: Bool {
@@ -122,6 +151,9 @@ final class ShelfManager {
         triggerEngine.onExternalDragEnded = { [weak self] droppedOnShelf in
             self?.handleExternalDragEnded(droppedOnShelf: droppedOnShelf)
         }
+        triggerEngine.isDisplaySuppressed = { [weak self] displayID in
+            self?.suppressedDisplayIDs.contains(displayID) ?? false
+        }
         if startTriggers {
             triggerEngine.start()
         }
@@ -152,6 +184,14 @@ final class ShelfManager {
             }
             .store(in: &cancellables)
 
+        // Combine `@Published` emits in `willSet`, so forward the new blacklist array directly.
+        AppSettings.shared.$fullscreenBlacklistBundleIDs
+            .dropFirst()
+            .sink { [weak self] newBlacklist in
+                self?.reconcileFullscreenBlacklistSuppression(blacklistOverride: newBlacklist)
+            }
+            .store(in: &cancellables)
+
         spaceChangeObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.activeSpaceDidChangeNotification,
             object: nil,
@@ -159,6 +199,16 @@ final class ShelfManager {
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.handleActiveSpaceDidChange()
+            }
+        }
+
+        appActivationObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.handleWorkspaceApplicationActivated()
             }
         }
 
@@ -171,6 +221,8 @@ final class ShelfManager {
                 self?.handleScreenParametersDidChange()
             }
         }
+
+        reconcileFullscreenBlacklistSuppression(animated: false)
     }
 
     func purgeAllUndoHistory(synchronous: Bool = false) {
@@ -186,9 +238,18 @@ final class ShelfManager {
         purgeAllUndoHistory(synchronous: true)
         autoHideWatchdogTimer?.invalidate()
         autoHideWatchdogTimer = nil
+        spaceSettleWorkItem?.cancel()
+        spaceSettleWorkItem = nil
+        blacklistFollowUpWorkItem?.cancel()
+        blacklistFollowUpWorkItem = nil
+        suppressedDisplayIDs.removeAll()
         if let observer = spaceChangeObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(observer)
             spaceChangeObserver = nil
+        }
+        if let observer = appActivationObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+            appActivationObserver = nil
         }
         if let observer = screenParametersObserver {
             NotificationCenter.default.removeObserver(observer)
@@ -271,9 +332,17 @@ final class ShelfManager {
         screen: NSScreen,
         fromEdgeTrigger: Bool = true
     ) {
+        if fromEdgeTrigger && isDisplaySuppressed(for: screen) {
+            return
+        }
         lastEdgeUsed = edge
 
-        if let hovered = shelves.first(where: { $0.isVisible && $0.panel.frame.insetBy(dx: -14, dy: -14).contains(cursorLocation) }) {
+        if let hovered = shelves.first(where: {
+            $0.isVisible
+                && !$0.isManuallyHidden
+                && !$0.isSuppressedByFullscreenBlacklist
+                && $0.panel.frame.insetBy(dx: -14, dy: -14).contains(cursorLocation)
+        }) {
             dismissTemporaryEmptyShelves(keepingID: hovered.id)
             hovered.pendingDropGraceTask?.cancel()
             hovered.pendingDropGraceTask = nil
@@ -306,7 +375,13 @@ final class ShelfManager {
         }
 
         if let emptyShelf = shelves.first(where: {
-            $0.isVisible && !$0.isDismissing && $0.store.items.isEmpty && $0.dockedEdge == edge && $0.dockedScreen == screen
+            $0.isVisible
+                && !$0.isDismissing
+                && !$0.isManuallyHidden
+                && !$0.isSuppressedByFullscreenBlacklist
+                && $0.store.items.isEmpty
+                && $0.dockedEdge == edge
+                && $0.dockedScreen == screen
         }) {
             dismissTemporaryEmptyShelves(keepingID: emptyShelf.id)
             emptyShelf.pendingDropGraceTask?.cancel()
@@ -647,21 +722,78 @@ final class ShelfManager {
     }
 
     func showAllShelves() {
-        for shelf in shelves {
-            presentExistingShelf(shelf)
+        refreshSuppressedDisplayIDs()
+        for shelf in shelves where !shelf.isDismissing {
+            let isSuppressed = isDisplaySuppressed(for: shelf)
+            let result = ShelfVisibilityTransition.manualUnhide(
+                from: shelf.visibilityState,
+                isDisplaySuppressed: isSuppressed
+            )
+            shelf.isManuallyHidden = result.nextState.isManuallyHidden
+            shelf.isSuppressedByFullscreenBlacklist = result.nextState.isSuppressedByFullscreenBlacklist
+            guard result.nextState.shouldBeVisible else { continue }
+            if !shelf.isVisible {
+                presentExistingShelf(shelf)
+            }
         }
     }
 
     func hideAllShelves() {
         FilenameTooltipController.shared.hide()
-        for shelf in shelves {
+        for shelf in shelves where !shelf.isDismissing {
             let shouldRemove = ShelfAutoCloseStateMachine.evaluate(
                 itemCount: shelf.store.items.count,
                 isPinned: shelf.store.isPinned,
                 autoCloseWhenEmptyEnabled: true,
                 isTemporaryForDrag: false
             ) == .dismissShelf
-            hideShelfAnimated(shelf, removeAfterHide: shouldRemove)
+            if shouldRemove {
+                hideShelfAnimated(shelf, removeAfterHide: true)
+            } else {
+                hideShelfManually(id: shelf.id)
+            }
+        }
+    }
+
+    func hideShelfManually(id: UUID, animated: Bool = true) {
+        guard let shelf = shelves.first(where: { $0.id == id && !$0.isDismissing }) else { return }
+        let result = ShelfVisibilityTransition.manualHide(from: shelf.visibilityState)
+        shelf.isManuallyHidden = result.nextState.isManuallyHidden
+        if result.action == .slideOutAndHide || shelf.isVisible {
+            hideShelfForVisibilityChange(shelf, animated: animated)
+        }
+    }
+
+    func unhideShelfManually(id: UUID, animated: Bool = true) {
+        guard let shelf = shelves.first(where: { $0.id == id && !$0.isDismissing }) else { return }
+        refreshSuppressedDisplayIDs()
+        let isSuppressed = isDisplaySuppressed(for: shelf)
+        let result = ShelfVisibilityTransition.manualUnhide(
+            from: shelf.visibilityState,
+            isDisplaySuppressed: isSuppressed
+        )
+        shelf.isManuallyHidden = result.nextState.isManuallyHidden
+        shelf.isSuppressedByFullscreenBlacklist = result.nextState.isSuppressedByFullscreenBlacklist
+        if result.action == .slideInFromEdge {
+            shelf.isAutoHidden = false
+            slideInShelfFromEdge(shelf, animated: animated, scheduleAutoHideAfterReveal: true)
+        }
+    }
+
+    func unhideAllManuallyHiddenShelves(animated: Bool = true) {
+        refreshSuppressedDisplayIDs()
+        for shelf in shelves where shelf.isManuallyHidden && !shelf.isDismissing {
+            let isSuppressed = isDisplaySuppressed(for: shelf)
+            let result = ShelfVisibilityTransition.manualUnhide(
+                from: shelf.visibilityState,
+                isDisplaySuppressed: isSuppressed
+            )
+            shelf.isManuallyHidden = result.nextState.isManuallyHidden
+            shelf.isSuppressedByFullscreenBlacklist = result.nextState.isSuppressedByFullscreenBlacklist
+            if result.action == .slideInFromEdge {
+                shelf.isAutoHidden = false
+                slideInShelfFromEdge(shelf, animated: animated, scheduleAutoHideAfterReveal: true)
+            }
         }
     }
 
@@ -841,7 +973,9 @@ final class ShelfManager {
                 }
             }
             scheduleAutoHideIfEligible(shelf, delay: Constants.Shelf.postDropPeekGrace)
-        } else {
+        } else if shelf.isManuallyHidden {
+            unhideShelfManually(id: shelf.id)
+        } else if !shelf.isSuppressedByFullscreenBlacklist {
             presentExistingShelf(shelf)
         }
     }
@@ -929,40 +1063,235 @@ final class ShelfManager {
         }
     }
 
-    // MARK: - Smooth "Growing" Auto Hide / Unhide
+    // MARK: - Smooth Space Transitions, Per-Display Full-Screen Blacklist & Auto Hide
 
     func handleActiveSpaceDidChange() {
         FilenameTooltipController.shared.hide()
-        for shelf in shelves where shelf.isVisible {
-            shelf.panel.ensureSpacesCollectionBehavior()
-        }
-        guard AppSettings.shared.autoHideEnabled else {
-            updateAutoHideWatchdog()
-            return
-        }
-        guard NSEvent.pressedMouseButtons == 0 else { return }
+        spaceSettleWorkItem?.cancel()
+        spaceSettleWorkItem = nil
 
-        // Switching Virtual Desktops (Spaces) frequently swallows AppKit `mouseExited` events
-        // for `.canJoinAllSpaces` panels. Reset stale hover flags and auto-hide open shelves cleanly.
-        for shelf in shelves {
-            guard shelf.isVisible,
-                  shelf.isDockedToEdge,
-                  !shelf.isAutoHidden,
-                  !shelf.isManuallyMoving,
-                  !shelf.store.isRenaming,
-                  !shelf.panel.isRenamingShelf,
-                  !shelf.openedTemporarilyForDrag,
-                  !shelf.isDragHovered,
-                  !shelf.isDropTargeted,
-                  SelfDragState.sourceShelfID != shelf.id,
-                  !ShelfQuickLookController.shared.isPreviewing(shelfID: shelf.id),
-                  !ShelfSharingCoordinator.shared.isInteractionActive(forShelfID: shelf.id) else {
-                continue
+        if !DemoModeConfiguration.current.isEnabled {
+            refreshSuppressedDisplayIDs()
+        }
+
+        let hideMode = AppSettings.shared.shelfHideBehaviorMode
+        let pointerIdle = (NSEvent.pressedMouseButtons == 0)
+
+        for shelf in shelves where !shelf.isDismissing {
+            let isSuppressed = DemoModeConfiguration.current.isEnabled ? false : isDisplaySuppressed(for: shelf)
+            let result = ShelfVisibilityTransition.spaceChanged(
+                from: shelf.visibilityState,
+                mode: hideMode,
+                isDisplaySuppressed: isSuppressed
+            )
+            shelf.isManuallyHidden = result.nextState.isManuallyHidden
+            shelf.isSuppressedByFullscreenBlacklist = result.nextState.isSuppressedByFullscreenBlacklist
+
+            switch result.action {
+            case .slideOutAndHide:
+                hideShelfForVisibilityChange(shelf, animated: true)
+
+            case .slideInFromEdge:
+                slideInShelfFromEdge(
+                    shelf,
+                    animated: true,
+                    scheduleAutoHideAfterReveal: !shelf.isAutoHidden
+                )
+
+            case .replaySpaceSlideIn:
+                shelf.panel.ensureSpacesCollectionBehavior()
+                let canReplayEdgeSlide = pointerIdle
+                    && shelf.isVisible
+                    && shelf.isDockedToEdge
+                    && !shelf.isManuallyMoving
+                    && !shelf.store.isRenaming
+                    && !shelf.panel.isRenamingShelf
+                    && !shelf.isDragHovered
+                    && !shelf.isDropTargeted
+                    && SelfDragState.sourceShelfID != shelf.id
+                    && !ShelfQuickLookController.shared.isPreviewing(shelfID: shelf.id)
+                    && !ShelfSharingCoordinator.shared.isInteractionActive(forShelfID: shelf.id)
+
+                if canReplayEdgeSlide {
+                    slideInShelfFromEdge(shelf, animated: true, scheduleAutoHideAfterReveal: false)
+                    // Switching Virtual Desktops (Spaces) frequently swallows AppKit `mouseExited`
+                    // events for `.canJoinAllSpaces` panels; reset stale hover and auto-hide cleanly.
+                    if AppSettings.shared.autoHideEnabled,
+                       !shelf.isAutoHidden,
+                       !shelf.openedTemporarilyForDrag {
+                        shelf.isHovered = false
+                        scheduleAutoHideIfEligible(shelf, delay: 0.45, ignorePointerPosition: true)
+                    }
+                }
+
+            case .noChange:
+                if shelf.isVisible {
+                    shelf.panel.ensureSpacesCollectionBehavior()
+                }
             }
-            shelf.isHovered = false
-            scheduleAutoHideIfEligible(shelf, delay: 0.22, ignorePointerPosition: true)
+        }
+
+        updateAutoHideWatchdog()
+
+        // Re-check once after WindowServer settles the new Space so full-screen windows that
+        // appear a frame after `activeSpaceDidChangeNotification` are caught immediately without
+        // double-animating shelves whose suppression state did not change.
+        guard !DemoModeConfiguration.current.isEnabled else { return }
+        let settleWork = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.spaceSettleWorkItem = nil
+                self.reconcileFullscreenBlacklistSuppression(animated: true)
+            }
+        }
+        spaceSettleWorkItem = settleWork
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.14, execute: settleWork)
+    }
+
+    private func handleWorkspaceApplicationActivated() {
+        guard !DemoModeConfiguration.current.isEnabled else { return }
+        reconcileFullscreenBlacklistSuppression(animated: true)
+
+        blacklistFollowUpWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.blacklistFollowUpWorkItem = nil
+                self.reconcileFullscreenBlacklistSuppression(animated: true)
+            }
+        }
+        blacklistFollowUpWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: work)
+    }
+
+    func reconcileFullscreenBlacklistSuppression(
+        blacklistOverride: [String]? = nil,
+        animated: Bool = true
+    ) {
+        guard !DemoModeConfiguration.current.isEnabled else { return }
+        refreshSuppressedDisplayIDs(blacklistOverride: blacklistOverride)
+
+        for shelf in shelves where !shelf.isDismissing {
+            let isSuppressed = isDisplaySuppressed(for: shelf)
+            let result = ShelfVisibilityTransition.blacklistEvaluated(
+                from: shelf.visibilityState,
+                isDisplaySuppressed: isSuppressed
+            )
+            shelf.isSuppressedByFullscreenBlacklist = result.nextState.isSuppressedByFullscreenBlacklist
+
+            switch result.action {
+            case .slideOutAndHide:
+                hideShelfForVisibilityChange(shelf, animated: animated)
+            case .slideInFromEdge:
+                slideInShelfFromEdge(
+                    shelf,
+                    animated: animated,
+                    scheduleAutoHideAfterReveal: !shelf.isAutoHidden
+                )
+            case .replaySpaceSlideIn, .noChange:
+                break
+            }
         }
         updateAutoHideWatchdog()
+    }
+
+    private func refreshSuppressedDisplayIDs(blacklistOverride: [String]? = nil) {
+        let blacklist = blacklistOverride ?? AppSettings.shared.fullscreenBlacklistBundleIDs
+        let updated: Set<Int>
+        if blacklist.isEmpty {
+            updated = []
+        } else {
+            let windows = captureOnScreenWindowSnapshots()
+            let displays = currentDisplayScreenMetrics()
+            updated = FullscreenAppBlacklistPolicy.suppressedDisplayIDs(
+                windows: windows,
+                displays: displays,
+                blacklistedBundleIDs: blacklist
+            )
+        }
+        if updated != suppressedDisplayIDs {
+            suppressedDisplayIDs = updated
+            triggerEngine.notifySuppressedDisplaysChanged(updated)
+        }
+    }
+
+    private func isDisplaySuppressed(for screen: NSScreen?) -> Bool {
+        guard let id = displayID(for: screen) else { return false }
+        return suppressedDisplayIDs.contains(id)
+    }
+
+    private func isDisplaySuppressed(for shelf: ShelfInstance) -> Bool {
+        isDisplaySuppressed(for: resolveScreen(for: shelf))
+    }
+
+    private func currentDisplayScreenMetrics() -> [DisplayScreenMetrics] {
+        let screens = NSScreen.screens
+        let descriptors = DisplayGeometry.descriptors(from: screens)
+        return zip(screens, descriptors).map { screen, descriptor in
+            DisplayScreenMetrics(
+                descriptor: descriptor,
+                safeAreaTopInset: screen.safeAreaInsets.top
+            )
+        }
+    }
+
+    /// Queries on-screen layer-0 windows using only `kCGWindowOwnerPID` →
+    /// `NSRunningApplication.bundleIdentifier`, `kCGWindowLayer`, `kCGWindowBounds`, and
+    /// `kCGWindowAlpha` (zero Screen Recording permission; never reads window titles).
+    private func captureOnScreenWindowSnapshots() -> [OnScreenWindowSnapshot] {
+        guard let rawInfo = CGWindowListCopyWindowInfo(
+            [.optionOnScreenOnly, .excludeDesktopElements],
+            kCGNullWindowID
+        ) as? [[String: Any]] else {
+            return []
+        }
+
+        var bundleIDByPID: [pid_t: String] = [:]
+        for app in NSWorkspace.shared.runningApplications {
+            if let bundleID = app.bundleIdentifier, !bundleID.isEmpty {
+                bundleIDByPID[app.processIdentifier] = bundleID
+            }
+        }
+
+        let layerKey = kCGWindowLayer as String
+        let ownerPIDKey = kCGWindowOwnerPID as String
+        let boundsKey = kCGWindowBounds as String
+        let alphaKey = kCGWindowAlpha as String
+
+        var snapshots: [OnScreenWindowSnapshot] = []
+        snapshots.reserveCapacity(rawInfo.count)
+
+        for entry in rawInfo {
+            let layer = (entry[layerKey] as? NSNumber)?.intValue ?? -1
+            guard layer == 0 else { continue }
+
+            let alpha = (entry[alphaKey] as? NSNumber)?.doubleValue ?? 1.0
+            guard alpha > 0.01 else { continue }
+
+            guard let pidNumber = entry[ownerPIDKey] as? NSNumber else { continue }
+            let pid = pid_t(pidNumber.int32Value)
+            let bundleID = bundleIDByPID[pid]
+                ?? NSRunningApplication(processIdentifier: pid)?.bundleIdentifier
+            guard let bundleID, !bundleID.isEmpty else { continue }
+
+            guard let rawBounds = entry[boundsKey] as? NSDictionary,
+                  let quartzBounds = CGRect(dictionaryRepresentation: rawBounds as CFDictionary),
+                  quartzBounds.width > 0,
+                  quartzBounds.height > 0 else {
+                continue
+            }
+
+            snapshots.append(
+                OnScreenWindowSnapshot(
+                    bundleIdentifier: bundleID,
+                    layer: layer,
+                    quartzBounds: quartzBounds,
+                    alpha: alpha
+                )
+            )
+        }
+
+        return snapshots
     }
 
     func reconcileAutoHideForExpandedShelves(delay: TimeInterval? = nil) {
@@ -1002,7 +1331,11 @@ final class ShelfManager {
 
     private func updateAutoHideWatchdog() {
         let needsWatchdog = AppSettings.shared.autoHideEnabled && shelves.contains {
-            $0.isVisible && $0.isDockedToEdge && !$0.isAutoHidden
+            $0.isVisible
+                && $0.isDockedToEdge
+                && !$0.isAutoHidden
+                && !$0.isManuallyHidden
+                && !$0.isSuppressedByFullscreenBlacklist
         }
 
         if needsWatchdog {
@@ -1022,7 +1355,7 @@ final class ShelfManager {
     }
 
     private func handleAutoHidePreferenceChanged(enabled: Bool) {
-        for shelf in shelves where shelf.isVisible {
+        for shelf in shelves where shelf.isVisible && !shelf.isManuallyHidden && !shelf.isSuppressedByFullscreenBlacklist {
             if enabled {
                 if !isPointInShelfOrEdgeGutter(NSEvent.mouseLocation, shelf: shelf) {
                     shelf.isHovered = false
@@ -1047,7 +1380,12 @@ final class ShelfManager {
             )
             shelf.expandedFrame = clampedExpanded
 
-            guard shelf.isVisible, !shelf.isManuallyMoving else { continue }
+            guard shelf.isVisible,
+                  !shelf.isManuallyMoving,
+                  !shelf.isManuallyHidden,
+                  !shelf.isSuppressedByFullscreenBlacklist else {
+                continue
+            }
             shelf.panel.ensureSpacesCollectionBehavior()
             let targetFrame: NSRect
             if shelf.isAutoHidden {
@@ -1064,6 +1402,7 @@ final class ShelfManager {
                 shelf.panel.setFrame(targetFrame, display: true)
             }
         }
+        reconcileFullscreenBlacklistSuppression()
     }
 
     private func resolveScreen(for shelf: ShelfInstance) -> NSScreen? {
@@ -1078,7 +1417,7 @@ final class ShelfManager {
     func refreshAutoHiddenShelfFrames(style: AutoHideTabStyle? = nil) {
         let resolvedStyle = style ?? AppSettings.shared.autoHideTabStyle
         let visibleWidth = Constants.Shelf.autoHideVisibleWidth(style: resolvedStyle)
-        for shelf in shelves where shelf.isVisible && shelf.isAutoHidden {
+        for shelf in shelves where shelf.isVisible && shelf.isAutoHidden && !shelf.isManuallyHidden && !shelf.isSuppressedByFullscreenBlacklist {
             guard let screen = resolveScreen(for: shelf) else {
                 continue
             }
@@ -1173,6 +1512,8 @@ final class ShelfManager {
 
         guard AppSettings.shared.autoHideEnabled,
               shelf.isVisible,
+              !shelf.isManuallyHidden,
+              !shelf.isSuppressedByFullscreenBlacklist,
               shelf.isDockedToEdge,
               !shelf.isManuallyMoving,
               !shelf.store.isRenaming,
@@ -1200,6 +1541,8 @@ final class ShelfManager {
     ) {
         guard AppSettings.shared.autoHideEnabled,
               shelf.isVisible,
+              !shelf.isManuallyHidden,
+              !shelf.isSuppressedByFullscreenBlacklist,
               shelf.isDockedToEdge,
               !shelf.isAutoHidden,
               !shelf.isManuallyMoving,
@@ -1363,6 +1706,7 @@ final class ShelfManager {
         } else {
             updateAutoHideWatchdog()
         }
+        reconcileFullscreenBlacklistSuppression()
     }
 
     private func showSnapPreview(edge: ScreenEdge, screen: NSScreen, centerY: CGFloat) {
@@ -1436,14 +1780,14 @@ final class ShelfManager {
             height: Constants.Shelf.preferredHeight(forItemCount: 0)
         )
         let targetFrame: NSRect
-        let startFrame: NSRect
+        let slideStart: (startFrame: NSRect, isSharedEdge: Bool)
         if let anchoredFrameOverride {
             targetFrame = DisplayGeometry.clampShelfFrame(
                 anchoredFrameOverride,
                 toVisibleFrame: screen.visibleFrame,
                 margin: Constants.Shelf.edgeMargin
             )
-            startFrame = targetFrame
+            slideStart = (targetFrame, true)
         } else {
             targetFrame = computeDockedFrame(
                 size: initialSize,
@@ -1452,7 +1796,7 @@ final class ShelfManager {
                 on: screen,
                 excluding: store.id
             )
-            startFrame = offscreenStartFrame(from: targetFrame, edge: edge, on: screen)
+            slideStart = edgeSlideStartFrame(for: targetFrame, edge: edge, on: screen)
         }
 
         let panel = ShelfWindow(
@@ -1507,18 +1851,11 @@ final class ShelfManager {
 
         shelf.visibilityGeneration &+= 1
         if animateIn {
-            panel.prepareForShow()
-            let initialFrame = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? targetFrame : startFrame
-            panel.setFrame(initialFrame, display: false)
-            panel.alphaValue = 0.0
-            panel.orderFrontRegardless()
-
-            panel.animatePanelFrame(
-                to: targetFrame,
-                alpha: 1.0,
-                perceptualDuration: 0.34,
-                bounce: 0.0,
-                crossfadeOnlyWhenReduceMotion: true
+            panel.slideInFromEdge(
+                startFrame: slideStart.startFrame,
+                targetFrame: targetFrame,
+                isSharedEdge: slideStart.isSharedEdge,
+                perceptualDuration: ShelfEdgeSlideGeometry.slideInDuration
             )
 
             if !temporaryForDrag && anchoredFrameOverride == nil {
@@ -1649,18 +1986,12 @@ final class ShelfManager {
 
         shelf.visibilityGeneration &+= 1
         if animateIn {
-            let startFrame = offscreenStartFrame(from: targetFrame, edge: snapshot.dockedEdge, on: screen)
-            let initialFrame = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? targetFrame : startFrame
-            panel.prepareForShow()
-            panel.setFrame(initialFrame, display: false)
-            panel.alphaValue = 0.0
-            panel.orderFrontRegardless()
-            panel.animatePanelFrame(
-                to: targetFrame,
-                alpha: 1.0,
-                perceptualDuration: 0.34,
-                bounce: 0.0,
-                crossfadeOnlyWhenReduceMotion: true
+            let slideStart = edgeSlideStartFrame(for: targetFrame, edge: snapshot.dockedEdge, on: screen)
+            panel.slideInFromEdge(
+                startFrame: slideStart.startFrame,
+                targetFrame: targetFrame,
+                isSharedEdge: slideStart.isSharedEdge,
+                perceptualDuration: ShelfEdgeSlideGeometry.slideInDuration
             )
             if snapshot.isDockedToEdge {
                 scheduleAutoHideIfEligible(shelf, delay: Constants.Shelf.postDropPeekGrace)
@@ -1728,6 +2059,10 @@ final class ShelfManager {
         panel.onCancelInlineRename = { [weak shelf] in
             guard let shelf else { return }
             shelf.store.cancelRenaming()
+        }
+        panel.onHideRequested = { [weak self, weak shelf] in
+            guard let self, let shelf else { return }
+            self.hideShelfManually(id: shelf.id)
         }
         panel.dropContainerView.onHoverChanged = { [weak self, weak shelf] hovering in
             guard let self, let shelf else { return }
@@ -1887,19 +2222,12 @@ final class ShelfManager {
                 excluding: shelf.id
             )
             shelf.expandedFrame = targetFrame
-            let startFrame = offscreenStartFrame(from: targetFrame, edge: shelf.dockedEdge, on: screen)
-            let initialFrame = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? targetFrame : startFrame
-            shelf.panel.prepareForShow()
-            shelf.panel.setFrame(initialFrame, display: false)
-            shelf.panel.alphaValue = 0.0
-            shelf.panel.orderFrontRegardless()
-
-            shelf.panel.animatePanelFrame(
-                to: targetFrame,
-                alpha: 1.0,
-                perceptualDuration: 0.34,
-                bounce: 0.0,
-                crossfadeOnlyWhenReduceMotion: true
+            let slideStart = edgeSlideStartFrame(for: targetFrame, edge: shelf.dockedEdge, on: screen)
+            shelf.panel.slideInFromEdge(
+                startFrame: slideStart.startFrame,
+                targetFrame: targetFrame,
+                isSharedEdge: slideStart.isSharedEdge,
+                perceptualDuration: ShelfEdgeSlideGeometry.slideInDuration
             )
         } else {
             shelf.panel.prepareForShow()
@@ -1908,6 +2236,103 @@ final class ShelfManager {
         }
 
         scheduleAutoHideIfEligible(shelf, delay: Constants.Shelf.postDropPeekGrace)
+    }
+
+    private func slideInShelfFromEdge(
+        _ shelf: ShelfInstance,
+        animated: Bool,
+        scheduleAutoHideAfterReveal: Bool
+    ) {
+        shelf.pendingDropGraceTask?.cancel()
+        shelf.pendingDropGraceTask = nil
+        shelf.pendingAutoHideTask?.cancel()
+        shelf.pendingAutoHideTask = nil
+        shelf.isDismissing = false
+        shelf.visibilityGeneration &+= 1
+        let expectedGen = shelf.visibilityGeneration
+
+        guard let screen = resolveScreen(for: shelf)
+            ?? DisplayGeometry.screen(containing: NSEvent.mouseLocation)
+            ?? NSScreen.screens.first else {
+            shelf.panel.prepareForShow()
+            shelf.panel.alphaValue = 1.0
+            shelf.panel.orderFrontRegardless()
+            updateAutoHideWatchdog()
+            return
+        }
+
+        shelf.dockedScreen = screen
+        let restingFrame = currentRestingFrame(for: shelf, on: screen)
+
+        if animated {
+            let slideStart = edgeSlideStartFrame(for: restingFrame, edge: shelf.dockedEdge, on: screen)
+            shelf.panel.slideInFromEdge(
+                startFrame: slideStart.startFrame,
+                targetFrame: restingFrame,
+                isSharedEdge: slideStart.isSharedEdge,
+                perceptualDuration: ShelfEdgeSlideGeometry.slideInDuration,
+                completion: { [weak self, weak shelf] in
+                    guard let self, let shelf, shelf.visibilityGeneration == expectedGen else { return }
+                    shelf.panel.alphaValue = 1.0
+                    self.updateAutoHideWatchdog()
+                }
+            )
+        } else {
+            shelf.panel.prepareForShow()
+            shelf.panel.animations = [:]
+            shelf.panel.setFrame(restingFrame, display: true)
+            shelf.panel.alphaValue = 1.0
+            shelf.panel.orderFrontRegardless()
+            updateAutoHideWatchdog()
+        }
+
+        if scheduleAutoHideAfterReveal,
+           !shelf.isAutoHidden,
+           shelf.isDockedToEdge,
+           !shelf.openedTemporarilyForDrag {
+            scheduleAutoHideIfEligible(shelf, delay: Constants.Shelf.postDropPeekGrace)
+        }
+    }
+
+    /// Smoothly hides a shelf off its docked edge for manual hide or full-screen blacklist
+    /// suppression without losing its items, custom title, pin state, or auto-hide state.
+    private func hideShelfForVisibilityChange(_ shelf: ShelfInstance, animated: Bool) {
+        shelf.pendingDropGraceTask?.cancel()
+        shelf.pendingDropGraceTask = nil
+        shelf.pendingAutoHideTask?.cancel()
+        shelf.pendingAutoHideTask = nil
+        shelf.isHovered = false
+        shelf.isDragHovered = false
+        shelf.visibilityGeneration &+= 1
+        let expectedGen = shelf.visibilityGeneration
+        let panel = shelf.panel
+
+        let finalize: @MainActor () -> Void = { [weak self, weak shelf] in
+            guard let self, let shelf, shelf.visibilityGeneration == expectedGen else { return }
+            shelf.panel.orderOut(nil)
+            shelf.panel.alphaValue = 1.0
+            self.updateAutoHideWatchdog()
+        }
+
+        guard animated, panel.isVisible else {
+            panel.prepareForHide()
+            finalize()
+            return
+        }
+
+        let screen = resolveScreen(for: shelf)
+            ?? DisplayGeometry.screen(containing: panel.frame.origin)
+            ?? NSScreen.screens.first
+        let currentFrame = panel.frame
+        let slideEnd = screen.map { edgeSlideStartFrame(for: currentFrame, edge: shelf.dockedEdge, on: $0) }
+            ?? (currentFrame, true)
+
+        panel.slideOutToEdge(
+            endFrame: slideEnd.startFrame,
+            isSharedEdge: slideEnd.isSharedEdge,
+            perceptualDuration: ShelfEdgeSlideGeometry.slideOutDuration,
+            completion: finalize
+        )
     }
 
     private func hideShelfAnimated(_ shelf: ShelfInstance, removeAfterHide: Bool, animated: Bool = true) {
@@ -1925,10 +2350,6 @@ final class ShelfManager {
         shelf.visibilityGeneration &+= 1
         let expectedGen = shelf.visibilityGeneration
         let panel = shelf.panel
-
-        // CRITICAL (macOS 26 CoreDrag fix): Unregister dragged types & disable hit testing
-        // BEFORE starting any hide/collapse animation.
-        panel.prepareForHide()
 
         let finalize: @MainActor () -> Void = { [weak self, weak shelf] in
             guard let self, let shelf, shelf.visibilityGeneration == expectedGen else { return }
@@ -1949,20 +2370,20 @@ final class ShelfManager {
         }
 
         guard animated, panel.isVisible else {
+            panel.prepareForHide()
             finalize()
             return
         }
 
         let screen = resolveScreen(for: shelf) ?? DisplayGeometry.screen(containing: panel.frame.origin) ?? NSScreen.screens.first
         let currentFrame = panel.frame
-        let endFrame = screen.map { offscreenStartFrame(from: currentFrame, edge: shelf.dockedEdge, on: $0) } ?? currentFrame
+        let slideEnd = screen.map { edgeSlideStartFrame(for: currentFrame, edge: shelf.dockedEdge, on: $0) }
+            ?? (currentFrame, true)
 
-        panel.animatePanelFrame(
-            to: endFrame,
-            alpha: 0.0,
-            perceptualDuration: 0.24,
-            bounce: 0.0,
-            crossfadeOnlyWhenReduceMotion: true,
+        panel.slideOutToEdge(
+            endFrame: slideEnd.startFrame,
+            isSharedEdge: slideEnd.isSharedEdge,
+            perceptualDuration: ShelfEdgeSlideGeometry.slideOutDuration,
             completion: finalize
         )
     }
@@ -2016,6 +2437,12 @@ final class ShelfManager {
             newExpanded = rawExpanded
         }
         shelf.expandedFrame = newExpanded
+
+        guard shelf.isVisible,
+              !shelf.isManuallyHidden,
+              !shelf.isSuppressedByFullscreenBlacklist else {
+            return
+        }
 
         let targetFrame: NSRect
         if shelf.isAutoHidden, let screen {
@@ -2187,11 +2614,52 @@ final class ShelfManager {
         )
     }
 
-    private func offscreenStartFrame(from frame: NSRect, edge: ScreenEdge, on screen: NSScreen) -> NSRect {
-        let thinWidth: CGFloat = 14
-        let visible = screen.visibleFrame
-        let x: CGFloat = (edge == .left) ? visible.minX : (visible.maxX - thinWidth)
-        let raw = NSRect(x: x, y: frame.origin.y, width: thinWidth, height: frame.height)
-        return DisplayGeometry.clampShelfFrame(raw, toVisibleFrame: visible, margin: 0)
+    private func currentRestingFrame(for shelf: ShelfInstance, on screen: NSScreen) -> NSRect {
+        let clampedExpanded = DisplayGeometry.clampShelfFrame(
+            shelf.expandedFrame,
+            toVisibleFrame: screen.visibleFrame,
+            margin: Constants.Shelf.edgeMargin
+        )
+        shelf.expandedFrame = clampedExpanded
+        if shelf.isAutoHidden && shelf.isDockedToEdge {
+            return ShelfLayoutSolver.autoHideFrame(
+                from: clampedExpanded,
+                edge: shelf.dockedEdge,
+                screenFrame: screen.frame,
+                visibleWidth: currentAutoHideVisibleWidth()
+            )
+        }
+        return clampedExpanded
+    }
+
+    private func edgeSlideStartFrame(
+        for restingFrame: NSRect,
+        edge: ScreenEdge,
+        on screen: NSScreen
+    ) -> (startFrame: NSRect, isSharedEdge: Bool) {
+        let screens = NSScreen.screens
+        let descriptors = DisplayGeometry.descriptors(from: screens)
+        guard let index = screens.firstIndex(of: screen), descriptors.indices.contains(index) else {
+            let fallback = DisplayDescriptor(
+                id: 0,
+                frame: screen.frame,
+                visibleFrame: screen.visibleFrame,
+                isPrimary: false
+            )
+            let frame = ShelfEdgeSlideGeometry.offEdgeFrame(
+                for: restingFrame,
+                edge: edge.displayEdge,
+                on: fallback,
+                hasAdjacentDisplayOnEdge: false
+            )
+            return (frame, false)
+        }
+        let resolved = ShelfEdgeSlideGeometry.offEdgeFrame(
+            for: restingFrame,
+            edge: edge.displayEdge,
+            on: descriptors[index],
+            in: descriptors
+        )
+        return (resolved.frame, resolved.isSharedEdge)
     }
 }

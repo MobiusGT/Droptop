@@ -57,6 +57,32 @@ final class AppSettings: ObservableObject {
             }
         }
     }
+    /// Bundle identifiers of apps that suppress shelves and edge triggers on the display
+    /// where they occupy a full-screen window.
+    @Published var fullscreenBlacklistBundleIDs: [String] {
+        didSet {
+            let normalized = FullscreenAppBlacklistPolicy.normalizeBundleIDs(fullscreenBlacklistBundleIDs)
+            if normalized != fullscreenBlacklistBundleIDs {
+                fullscreenBlacklistBundleIDs = normalized
+                return
+            }
+            Self.saveFullscreenBlacklistBundleIDs(
+                normalized,
+                to: UserDefaults.standard,
+                isDemoMode: isDemoModePersistenceSuppressed
+            )
+        }
+    }
+    /// Controls whether manually hiding a shelf clears on Space change or requires explicit Unhide.
+    @Published var shelfHideBehaviorMode: ShelfHideBehaviorMode {
+        didSet {
+            Self.saveShelfHideBehaviorMode(
+                shelfHideBehaviorMode,
+                to: UserDefaults.standard,
+                isDemoMode: isDemoModePersistenceSuppressed
+            )
+        }
+    }
     @Published var shelfTheme: ShelfTheme {
         didSet {
             if !isApplyingEphemeralDemoOverrides {
@@ -91,6 +117,10 @@ final class AppSettings: ObservableObject {
 
     private var isSyncingLaunchAtLogin = false
     private var isApplyingEphemeralDemoOverrides = false
+
+    private var isDemoModePersistenceSuppressed: Bool {
+        isApplyingEphemeralDemoOverrides || DemoModeConfiguration.current.isEnabled
+    }
 
     var onMenuBarChanged: ((Bool) -> Void)?
 
@@ -155,6 +185,8 @@ final class AppSettings: ObservableObject {
             defaults.set(resolvedAutoHideTabStyle.rawValue, forKey: Keys.autoHideTabStyle)
             defaults.removeObject(forKey: Keys.prettyAutoHideTab)
         }
+        fullscreenBlacklistBundleIDs = Self.resolveFullscreenBlacklistBundleIDs(in: defaults)
+        shelfHideBehaviorMode = Self.resolveShelfHideBehaviorMode(in: defaults)
         if let rawTheme = defaults.string(forKey: Keys.shelfTheme),
            let parsedTheme = ShelfTheme(rawValue: rawTheme) {
             shelfTheme = parsedTheme
@@ -179,6 +211,20 @@ final class AppSettings: ObservableObject {
 
     func resetHotkeyToDefault() {
         hotkeyShortcut = .defaultShortcut
+    }
+
+    func addFullscreenBlacklistedApp(bundleID: String) {
+        let updated = FullscreenAppBlacklistPolicy.adding(bundleID, to: fullscreenBlacklistBundleIDs)
+        if updated != fullscreenBlacklistBundleIDs {
+            fullscreenBlacklistBundleIDs = updated
+        }
+    }
+
+    func removeFullscreenBlacklistedApp(bundleID: String) {
+        let updated = FullscreenAppBlacklistPolicy.removing(bundleID, from: fullscreenBlacklistBundleIDs)
+        if updated != fullscreenBlacklistBundleIDs {
+            fullscreenBlacklistBundleIDs = updated
+        }
     }
 
     func refreshLaunchAtLoginStatus() {
@@ -295,6 +341,36 @@ final class AppSettings: ObservableObject {
         return AutoHideTabStyle.resolved(from: defaults.string(forKey: Keys.autoHideTabStyle))
     }
 
+    nonisolated static func resolveFullscreenBlacklistBundleIDs(in defaults: UserDefaults) -> [String] {
+        let raw = defaults.stringArray(forKey: Keys.fullscreenBlacklistBundleIDs) ?? []
+        return FullscreenAppBlacklistPolicy.normalizeBundleIDs(raw)
+    }
+
+    @discardableResult
+    nonisolated static func saveFullscreenBlacklistBundleIDs(
+        _ bundleIDs: [String],
+        to defaults: UserDefaults,
+        isDemoMode: Bool = false
+    ) -> [String] {
+        let normalized = FullscreenAppBlacklistPolicy.normalizeBundleIDs(bundleIDs)
+        guard !isDemoMode else { return normalized }
+        defaults.set(normalized, forKey: Keys.fullscreenBlacklistBundleIDs)
+        return normalized
+    }
+
+    nonisolated static func resolveShelfHideBehaviorMode(in defaults: UserDefaults) -> ShelfHideBehaviorMode {
+        ShelfHideBehaviorMode.resolved(from: defaults.string(forKey: Keys.shelfHideBehaviorMode))
+    }
+
+    nonisolated static func saveShelfHideBehaviorMode(
+        _ mode: ShelfHideBehaviorMode,
+        to defaults: UserDefaults,
+        isDemoMode: Bool = false
+    ) {
+        guard !isDemoMode else { return }
+        defaults.set(mode.rawValue, forKey: Keys.shelfHideBehaviorMode)
+    }
+
     static func resolveColorVariationLevel(in defaults: UserDefaults) -> ColorVariationLevel {
         if let rawVar = defaults.string(forKey: Keys.colorVariationLevel),
            let parsedVar = ColorVariationLevel(rawValue: rawVar) {
@@ -359,6 +435,8 @@ final class AppSettings: ObservableObject {
         static let autoHideEnabled = "peekWhenUnfocused"
         nonisolated static let prettyAutoHideTab = "prettyAutoHideTab"
         nonisolated static let autoHideTabStyle = "autoHideTabStyle"
+        nonisolated static let fullscreenBlacklistBundleIDs = "fullscreenBlacklistBundleIDs"
+        nonisolated static let shelfHideBehaviorMode = "shelfHideBehaviorMode"
         static let shelfTheme = "shelfTheme"
         static let colorVariationLevel = "colorVariationLevel"
         static let legacyVaryColors = "varyAdditionalShelfColors"

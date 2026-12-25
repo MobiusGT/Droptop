@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct SettingsView: View {
     @ObservedObject var settings: AppSettings
@@ -85,6 +86,7 @@ struct SettingsView: View {
             VStack(spacing: 16) {
                 appearanceSection
                 behaviorSection
+                fullscreenBlacklistSection
                 screenEdgeSection
                 otherTriggersSection
                 generalSection
@@ -424,10 +426,257 @@ struct SettingsView: View {
             settingsToggle("Auto-close shelf when empty", icon: "eye.slash", isOn: $settings.autoHideWhenEmpty)
             settingsToggle(
                 "Show Copy button in shelf",
-                subtitle: "Adds a Copy toolbar button next to Trash",
+                subtitle: "Adds a Copy button to the shelf selection bar",
                 icon: "doc.on.doc",
                 isOn: $settings.showCopyButtonInShelf
             )
+
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 8) {
+                    Image(systemName: "eye.slash")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(palette.secondaryTextColor)
+                        .frame(width: 18)
+
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Hide Button Behavior")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(palette.primaryTextColor)
+
+                        Text(settings.shelfHideBehaviorMode.helpDescription)
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(palette.secondaryTextColor)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    Spacer(minLength: 0)
+                }
+
+                HStack(spacing: 5) {
+                    ForEach(ShelfHideBehaviorMode.allCases) { mode in
+                        hideBehaviorModePill(mode)
+                    }
+                }
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 8)
+            .background {
+                RoundedRectangle(cornerRadius: 11)
+                    .fill(palette.rowFill)
+            }
+            .overlay {
+                RoundedRectangle(cornerRadius: 11)
+                    .strokeBorder(palette.borderColor.opacity(0.65), lineWidth: 1)
+            }
+        }
+    }
+
+    private func hideBehaviorModePill(_ mode: ShelfHideBehaviorMode) -> some View {
+        let isSelected = settings.shelfHideBehaviorMode == mode
+        return Button {
+            withAnimation(.easeInOut(duration: 0.15)) {
+                settings.shelfHideBehaviorMode = mode
+            }
+        } label: {
+            Text(mode.displayName)
+                .font(.system(size: 10.5, weight: isSelected ? .semibold : .medium))
+                .foregroundStyle(isSelected ? palette.accentForegroundColor : palette.primaryTextColor)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 5.5)
+                .padding(.horizontal, 6)
+                .background {
+                    RoundedRectangle(cornerRadius: 7.5)
+                        .fill(isSelected ? palette.accentColor : palette.controlFill)
+                }
+                .hoverDarken(in: RoundedRectangle(cornerRadius: 7.5))
+        }
+        .buttonStyle(.plain)
+        .help(mode.helpDescription)
+    }
+
+    // MARK: - Full-Screen App Blacklist
+
+    private struct BlacklistedAppDisplayInfo {
+        let bundleID: String
+        let displayName: String
+        let icon: NSImage?
+    }
+
+    private var fullscreenBlacklistSection: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            sectionLabel("Full-Screen Blacklist")
+
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Image(systemName: "macwindow.badge.plus")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(palette.secondaryTextColor)
+                        .frame(width: 18)
+
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Hide on Full-Screen Apps")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(palette.primaryTextColor)
+
+                        Text("Pauses shelves and edge triggers on displays running these apps in full screen")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(palette.secondaryTextColor)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    Spacer(minLength: 4)
+
+                    Button {
+                        presentFullscreenBlacklistAppPicker()
+                    } label: {
+                        Text("Add App…")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(palette.accentForegroundColor)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4.5)
+                            .background {
+                                RoundedRectangle(cornerRadius: 7)
+                                    .fill(palette.accentColor)
+                            }
+                            .hoverDarken(in: RoundedRectangle(cornerRadius: 7))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Choose an application to add to the Full-Screen Blacklist")
+                }
+
+                if settings.fullscreenBlacklistBundleIDs.isEmpty {
+                    Text("No apps blacklisted. Add an app to automatically hide shelves on its display while it is full screen.")
+                        .font(.system(size: 10))
+                        .foregroundStyle(palette.tertiaryTextColor)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 2)
+                } else {
+                    VStack(spacing: 5) {
+                        ForEach(settings.fullscreenBlacklistBundleIDs, id: \.self) { bundleID in
+                            blacklistedAppRow(for: resolveBlacklistedAppDisplayInfo(bundleID: bundleID))
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 8)
+            .background {
+                RoundedRectangle(cornerRadius: 11)
+                    .fill(palette.rowFill)
+            }
+            .overlay {
+                RoundedRectangle(cornerRadius: 11)
+                    .strokeBorder(palette.borderColor.opacity(0.65), lineWidth: 1)
+            }
+        }
+    }
+
+    private func blacklistedAppRow(for info: BlacklistedAppDisplayInfo) -> some View {
+        HStack(spacing: 8) {
+            if let icon = info.icon {
+                Image(nsImage: icon)
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: 20, height: 20)
+            } else {
+                Image(systemName: "app.dashed")
+                    .font(.system(size: 14))
+                    .foregroundStyle(palette.secondaryTextColor)
+                    .frame(width: 20, height: 20)
+            }
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(info.displayName)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(palette.primaryTextColor)
+                    .lineLimit(1)
+
+                Text(info.bundleID)
+                    .font(.system(size: 9.5, design: .monospaced))
+                    .foregroundStyle(palette.secondaryTextColor)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+
+            Spacer(minLength: 4)
+
+            Button {
+                withAnimation(.easeInOut(duration: 0.15)) {
+                    settings.removeFullscreenBlacklistedApp(bundleID: info.bundleID)
+                }
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 13))
+                    .foregroundStyle(palette.tertiaryTextColor)
+                    .frame(width: 20, height: 20)
+                    .contentShape(Circle())
+                    .hoverDarken(in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Remove \(info.displayName) from Full-Screen Blacklist")
+            .help("Remove \(info.displayName)")
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 5)
+        .background {
+            RoundedRectangle(cornerRadius: 8)
+                .fill(palette.controlFill)
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 8)
+                .strokeBorder(palette.borderColor.opacity(0.45), lineWidth: 0.75)
+        }
+    }
+
+    private func resolveBlacklistedAppDisplayInfo(bundleID: String) -> BlacklistedAppDisplayInfo {
+        if let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
+            let bundle = Bundle(url: appURL)
+            let rawName = (bundle?.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
+                ?? (bundle?.object(forInfoDictionaryKey: "CFBundleName") as? String)
+                ?? FileManager.default.displayName(atPath: appURL.path)
+            let cleanedName = rawName.hasSuffix(".app")
+                ? String(rawName.dropLast(4))
+                : rawName
+            let icon = NSWorkspace.shared.icon(forFile: appURL.path)
+            return BlacklistedAppDisplayInfo(
+                bundleID: bundleID,
+                displayName: cleanedName.isEmpty ? bundleID : cleanedName,
+                icon: icon
+            )
+        }
+
+        let fallbackName = bundleID.split(separator: ".").last.map(String.init) ?? bundleID
+        return BlacklistedAppDisplayInfo(
+            bundleID: bundleID,
+            displayName: fallbackName,
+            icon: nil
+        )
+    }
+
+    private func presentFullscreenBlacklistAppPicker() {
+        let panel = NSOpenPanel()
+        panel.title = "Add App to Full-Screen Blacklist"
+        panel.message = "Choose apps that should hide shelves on their display while running in full screen."
+        panel.prompt = "Add"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.treatsFilePackagesAsDirectories = false
+        panel.allowedContentTypes = [.applicationBundle]
+        panel.directoryURL = URL(fileURLWithPath: "/Applications", isDirectory: true)
+        panel.level = .modalPanel
+
+        let targetSettings = settings
+        NSApp.activate()
+        panel.begin { response in
+            guard response == .OK else { return }
+            for url in panel.urls {
+                if let bundleID = Bundle(url: url)?.bundleIdentifier {
+                    targetSettings.addFullscreenBlacklistedApp(bundleID: bundleID)
+                }
+            }
         }
     }
 
@@ -685,7 +934,7 @@ struct SettingsView: View {
     }
 
     private var appVersionString: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.1"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.1.0"
     }
 
     private var versionFooter: some View {

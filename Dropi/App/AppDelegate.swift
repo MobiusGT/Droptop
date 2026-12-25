@@ -120,6 +120,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 menu.addItem(shelfItem)
             }
 
+            if let unhidePlan = shelfManager?.menuBarUnhidePlan, !unhidePlan.isEmpty {
+                menu.addItem(.separator())
+
+                for entry in unhidePlan.shelfEntries {
+                    let unhideItem = NSMenuItem(
+                        title: entry.title,
+                        action: #selector(unhideShelf(_:)),
+                        keyEquivalent: ""
+                    )
+                    unhideItem.target = self
+                    unhideItem.representedObject = entry.shelfID
+                    menu.addItem(unhideItem)
+                }
+
+                if unhidePlan.showUnhideAll {
+                    let unhideAll = NSMenuItem(
+                        title: "Unhide All Shelves",
+                        action: #selector(unhideAllShelves),
+                        keyEquivalent: ""
+                    )
+                    unhideAll.target = self
+                    menu.addItem(unhideAll)
+                }
+            }
+
             menu.addItem(.separator())
 
             if shelfManager?.hasVisibleShelves == true {
@@ -192,6 +217,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func focusShelf(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? UUID else { return }
         shelfManager?.focusOrToggleShelf(id: id)
+    }
+
+    @objc private func unhideShelf(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? UUID else { return }
+        shelfManager?.unhideShelfManually(id: id)
+    }
+
+    @objc private func unhideAllShelves() {
+        shelfManager?.unhideAllManuallyHiddenShelves()
     }
 
     @objc private func hideAllShelves() {
