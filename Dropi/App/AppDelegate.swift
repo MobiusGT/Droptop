@@ -6,6 +6,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem?
     private var statusMenu: NSMenu?
     private(set) var shelfManager: ShelfManager?
+    private var servicesProvider: LaplacesBoxServicesProvider?
+    private var finderSelectionController: FinderSelectionHotkeyController?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         #if DEBUG
@@ -22,6 +24,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             NSApp.appearance = NSAppearance(named: .darkAqua)
         }
         shelfManager = ShelfManager(startTriggers: !demoConfig.isEnabled)
+        if !demoConfig.isEnabled {
+            let provider = LaplacesBoxServicesProvider(shelfManager: shelfManager)
+            servicesProvider = provider
+            NSApp.servicesProvider = provider
+
+            if let shelfManager {
+                let controller = FinderSelectionHotkeyController(shelfManager: shelfManager)
+                finderSelectionController = controller
+                controller.start()
+            }
+        }
         setupMenuBar()
         bindSettings()
         if demoConfig.isEnabled {
@@ -34,6 +47,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        finderSelectionController?.stop()
+        finderSelectionController = nil
+        if servicesProvider != nil {
+            NSApp.servicesProvider = nil
+            servicesProvider = nil
+        }
         shelfManager?.purgeAllUndoHistory(synchronous: true)
         shelfManager?.shutdown()
     }
@@ -85,6 +104,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         shelfManager?.refreshPermissionsIfNeeded()
+        finderSelectionController?.refreshPermissionsIfNeeded()
         menu.removeAllItems()
 
         let settings = AppSettings.shared

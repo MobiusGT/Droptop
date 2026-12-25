@@ -125,11 +125,36 @@ final class AppSettings: ObservableObject {
     @Published var hotkeyShortcut: HotkeyShortcut {
         didSet {
             guard oldValue != hotkeyShortcut else { return }
-            HotkeyShortcut.save(hotkeyShortcut, to: UserDefaults.standard)
+            if !isDemoModePersistenceSuppressed {
+                HotkeyShortcut.save(hotkeyShortcut, to: UserDefaults.standard)
+            }
+        }
+    }
+    @Published var finderSelectionHotkeyEnabled: Bool {
+        didSet {
+            Self.saveFinderSelectionHotkeyEnabled(
+                finderSelectionHotkeyEnabled,
+                to: UserDefaults.standard,
+                isDemoMode: isDemoModePersistenceSuppressed
+            )
+            if !finderSelectionHotkeyEnabled {
+                finderSelectionHotkeyError = nil
+            }
+        }
+    }
+    @Published var finderSelectionHotkeyShortcut: HotkeyShortcut {
+        didSet {
+            guard oldValue != finderSelectionHotkeyShortcut else { return }
+            Self.saveFinderSelectionHotkeyShortcut(
+                finderSelectionHotkeyShortcut,
+                to: UserDefaults.standard,
+                isDemoMode: isDemoModePersistenceSuppressed
+            )
         }
     }
     @Published var isRecordingHotkey: Bool = false
     @Published var hotkeyRegistrationError: String? = nil
+    @Published var finderSelectionHotkeyError: String? = nil
 
     private var isSyncingLaunchAtLogin = false
     private var isApplyingEphemeralDemoOverrides = false
@@ -167,6 +192,10 @@ final class AppSettings: ObservableObject {
 
     var hotkeyDisplayString: String {
         hotkeyShortcut.displayString
+    }
+
+    var finderSelectionHotkeyDisplayString: String {
+        finderSelectionHotkeyShortcut.displayString
     }
 
     func isEdgeAllowed(_ edge: ScreenEdge) -> Bool {
@@ -217,17 +246,87 @@ final class AppSettings: ObservableObject {
             launchAtLoginStatusMessage = "Approve Laplace's Box in System Settings → General → Login Items."
         }
         showMenuBarIcon = defaults.object(forKey: Keys.showMenuBarIcon) as? Bool ?? true
-        hotkeyShortcut = HotkeyShortcut.load(from: defaults)
+        let loadedPrimaryHotkey = HotkeyShortcut.load(from: defaults)
+        hotkeyShortcut = loadedPrimaryHotkey
+        finderSelectionHotkeyEnabled = Self.resolveFinderSelectionHotkeyEnabled(in: defaults)
+        finderSelectionHotkeyShortcut = Self.resolveFinderSelectionHotkeyShortcut(
+            in: defaults,
+            avoiding: loadedPrimaryHotkey
+        )
     }
 
-    func updateHotkey(keyCode: UInt16, modifiers: NSEvent.ModifierFlags) {
+    @discardableResult
+    func updateHotkey(keyCode: UInt16, modifiers: NSEvent.ModifierFlags) -> Bool {
         let candidate = HotkeyShortcut(keyCode: keyCode, modifiers: modifiers)
-        guard candidate.isValid else { return }
-        hotkeyShortcut = candidate
+        let validation = HotkeyConflictPolicy.validate(
+            candidate: candidate,
+            against: finderSelectionHotkeyShortcut,
+            otherLabel: "Send Finder Selection"
+        )
+        switch validation {
+        case .valid(let validShortcut):
+            hotkeyRegistrationError = nil
+            hotkeyShortcut = validShortcut
+            return true
+        case .invalidShortcut, .conflictsWithOtherShortcut:
+            hotkeyRegistrationError = HotkeyConflictPolicy.conflictMessage(for: validation)
+            return false
+        }
     }
 
-    func resetHotkeyToDefault() {
-        hotkeyShortcut = .defaultShortcut
+    @discardableResult
+    func resetHotkeyToDefault() -> Bool {
+        let validation = HotkeyConflictPolicy.validate(
+            candidate: .defaultShortcut,
+            against: finderSelectionHotkeyShortcut,
+            otherLabel: "Send Finder Selection"
+        )
+        switch validation {
+        case .valid(let validShortcut):
+            hotkeyRegistrationError = nil
+            hotkeyShortcut = validShortcut
+            return true
+        case .invalidShortcut, .conflictsWithOtherShortcut:
+            hotkeyRegistrationError = HotkeyConflictPolicy.conflictMessage(for: validation)
+            return false
+        }
+    }
+
+    @discardableResult
+    func updateFinderSelectionHotkey(keyCode: UInt16, modifiers: NSEvent.ModifierFlags) -> Bool {
+        let candidate = HotkeyShortcut(keyCode: keyCode, modifiers: modifiers)
+        let validation = HotkeyConflictPolicy.validate(
+            candidate: candidate,
+            against: hotkeyShortcut,
+            otherLabel: "Summon Shelf"
+        )
+        switch validation {
+        case .valid(let validShortcut):
+            finderSelectionHotkeyError = nil
+            finderSelectionHotkeyShortcut = validShortcut
+            return true
+        case .invalidShortcut, .conflictsWithOtherShortcut:
+            finderSelectionHotkeyError = HotkeyConflictPolicy.conflictMessage(for: validation)
+            return false
+        }
+    }
+
+    @discardableResult
+    func resetFinderSelectionHotkeyToDefault() -> Bool {
+        let validation = HotkeyConflictPolicy.validate(
+            candidate: .defaultFinderSelectionShortcut,
+            against: hotkeyShortcut,
+            otherLabel: "Summon Shelf"
+        )
+        switch validation {
+        case .valid(let validShortcut):
+            finderSelectionHotkeyError = nil
+            finderSelectionHotkeyShortcut = validShortcut
+            return true
+        case .invalidShortcut, .conflictsWithOtherShortcut:
+            finderSelectionHotkeyError = HotkeyConflictPolicy.conflictMessage(for: validation)
+            return false
+        }
     }
 
     func addFullscreenBlacklistedApp(bundleID: String) {
@@ -425,6 +524,56 @@ final class AppSettings: ObservableObject {
         return normalized
     }
 
+    nonisolated static func resolveFinderSelectionHotkeyEnabled(in defaults: UserDefaults) -> Bool {
+        guard let raw = defaults.object(forKey: Keys.finderSelectionHotkeyEnabled) else {
+            return true
+        }
+        if let number = raw as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() {
+            return number.boolValue
+        }
+        return true
+    }
+
+    nonisolated static func saveFinderSelectionHotkeyEnabled(
+        _ enabled: Bool,
+        to defaults: UserDefaults,
+        isDemoMode: Bool = false
+    ) {
+        guard !isDemoMode else { return }
+        defaults.set(enabled, forKey: Keys.finderSelectionHotkeyEnabled)
+    }
+
+    nonisolated static func resolveFinderSelectionHotkeyShortcut(
+        in defaults: UserDefaults,
+        avoiding primaryShortcut: HotkeyShortcut
+    ) -> HotkeyShortcut {
+        let loaded = HotkeyShortcut.load(
+            from: defaults,
+            keyCodeKey: HotkeyShortcut.finderSelectionKeyCodeDefaultsKey,
+            modifiersKey: HotkeyShortcut.finderSelectionModifiersDefaultsKey,
+            defaultShortcut: .defaultFinderSelectionShortcut
+        )
+        return HotkeyConflictPolicy.resolveNonCollidingFinderShortcut(
+            loaded: loaded,
+            primaryShortcut: primaryShortcut
+        )
+    }
+
+    nonisolated static func saveFinderSelectionHotkeyShortcut(
+        _ shortcut: HotkeyShortcut,
+        to defaults: UserDefaults,
+        isDemoMode: Bool = false
+    ) {
+        HotkeyShortcut.save(
+            shortcut,
+            to: defaults,
+            keyCodeKey: HotkeyShortcut.finderSelectionKeyCodeDefaultsKey,
+            modifiersKey: HotkeyShortcut.finderSelectionModifiersDefaultsKey,
+            defaultShortcut: .defaultFinderSelectionShortcut,
+            isDemoMode: isDemoMode
+        )
+    }
+
     static func resolveColorVariationLevel(in defaults: UserDefaults) -> ColorVariationLevel {
         if let rawVar = defaults.string(forKey: Keys.colorVariationLevel),
            let parsedVar = ColorVariationLevel(rawValue: rawVar) {
@@ -499,6 +648,7 @@ final class AppSettings: ObservableObject {
         static let showMenuBarIcon = "showMenuBarIcon"
         static let hotkeyKeyCode = "hotkeyKeyCode"
         static let hotkeyModifiers = "hotkeyModifiers"
+        nonisolated static let finderSelectionHotkeyEnabled = "finderSelectionHotkeyEnabled"
 
         static let migratableKeys: [String: LegacyValueType] = [
             edgeEnabled: .bool,

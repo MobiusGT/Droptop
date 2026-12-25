@@ -37,6 +37,7 @@ final class ShelfInstance {
     var pendingDropGraceTask: DispatchWorkItem?
     var pendingAutoHideTask: DispatchWorkItem?
     var visibilityGeneration: UInt64 = 0
+    var lastActiveAt: Date = Date()
     var cancellables = Set<AnyCancellable>()
 
     init(
@@ -71,10 +72,21 @@ final class ShelfInstance {
     var isDropTargeted: Bool {
         panel.dropContainerView.highlightState.isDropTargeted
     }
+
+    func markActive(at date: Date = Date()) {
+        lastActiveAt = date
+    }
 }
 
 @MainActor
 final class ShelfManager {
+    struct ExternalIngestionResult {
+        let shelf: ShelfInstance
+        let addedCount: Int
+        let duplicateCount: Int
+        let createdNewShelf: Bool
+    }
+
     static weak var shared: ShelfManager?
 
     private(set) var shelves: [ShelfInstance] = []
@@ -688,9 +700,183 @@ final class ShelfManager {
             temporaryForDrag: false
         )
         if !initialItems.isEmpty {
-            shelf.store.addMany(initialItems)
+            let prepared = prepareItemsForShelf(initialItems, targetShelf: shelf)
+            shelf.store.addMany(prepared)
         }
+        shelf.markActive()
         return shelf
+    }
+
+    /// Snapshots active shelves for pure `ExternalShelfTargetPolicy` target routing and queries.
+    func shelfLookupDescriptors() -> [ShelfLookupDescriptor] {
+        shelves.map { shelf in
+            ShelfLookupDescriptor(
+                id: shelf.id,
+                displayTitle: shelf.store.displayTitle,
+                isVisible: shelf.isVisible,
+                isManuallyHidden: shelf.isManuallyHidden,
+                isSuppressedByFullscreenBlacklist: shelf.isSuppressedByFullscreenBlacklist,
+                isDismissing: shelf.isDismissing,
+                isAutoHidden: shelf.isAutoHidden,
+                lastActiveAt: shelf.lastActiveAt,
+                itemCount: shelf.store.items.count
+            )
+        }
+    }
+
+    /// Unified external ingestion entry point shared by Finder selection hotkey, macOS Services,
+    /// and Shortcuts `AppIntents`. Preserves staged-file ownership, `ShelfStore.addMany`
+    /// deduplication, and single-temporary-empty-shelf invariants.
+    @discardableResult
+    func ingestExternalItems(
+        _ items: [ShelfItem],
+        preferredShelfName: String? = nil,
+        targetMode: ExternalShelfTargetMode = .matchNamedOrMostRecentVisibleOrCreate
+    ) -> ExternalIngestionResult? {
+        guard !items.isEmpty else { return nil }
+
+        let resolution = ExternalShelfTargetPolicy.resolveIngestionTarget(
+            preferredShelfName: preferredShelfName,
+            targetMode: targetMode,
+            shelves: shelfLookupDescriptors()
+        )
+
+        switch resolution {
+        case .existingShelf(let targetID, _):
+            guard let shelf = shelves.first(where: { $0.id == targetID && !$0.isDismissing }) else {
+                return createShelfForExternalItems(items, requestedCustomTitle: ExternalShelfTargetPolicy.normalizedShelfName(preferredShelfName))
+            }
+
+            dismissTemporaryEmptyShelves(keepingID: shelf.id)
+            shelf.pendingDropGraceTask?.cancel()
+            shelf.pendingDropGraceTask = nil
+            shelf.openedTemporarilyForDrag = false
+            shelf.supportsPullAwayRetraction = false
+            shelf.temporaryTriggerAnchor = nil
+            shelf.hasEnteredTemporaryShelf = false
+
+            let prepared = prepareItemsForShelf(items, targetShelf: shelf)
+            let beforeCount = shelf.store.items.count
+            let beforeIDs = Set(shelf.store.items.map(\.id))
+            shelf.store.addMany(prepared)
+            let afterIDs = Set(shelf.store.items.map(\.id))
+            let addedCount = max(0, shelf.store.items.count - beforeCount)
+            let duplicateCount = max(0, prepared.count - addedCount)
+
+            // If an adopted staged copy was deduplicated by `addMany`, remove the unused copy.
+            let newlyAdoptedOrphans = prepared.filter { item in
+                item.isTemporaryCopy && !beforeIDs.contains(item.id) && !afterIDs.contains(item.id)
+            }
+            if !newlyAdoptedOrphans.isEmpty {
+                ShelfStore.purgeOrphanedTemporaryFiles(in: newlyAdoptedOrphans)
+            }
+
+            shelf.markActive()
+
+            if shelf.isManuallyHidden {
+                unhideShelfManually(id: shelf.id, animated: true)
+            } else if !shelf.isVisible && !shelf.isSuppressedByFullscreenBlacklist {
+                presentExistingShelf(shelf)
+            } else if shelf.isAutoHidden {
+                revealShelfFromAutoHide(shelf)
+                scheduleAutoHideIfEligible(shelf, delay: Constants.Shelf.postDropPeekGrace)
+            } else if shelf.isVisible && !shelf.isSuppressedByFullscreenBlacklist {
+                shelf.panel.prepareForShow()
+                shelf.panel.orderFrontRegardless()
+                scheduleAutoHideIfEligible(shelf, delay: Constants.Shelf.postDropPeekGrace)
+            }
+
+            return ExternalIngestionResult(
+                shelf: shelf,
+                addedCount: addedCount,
+                duplicateCount: duplicateCount,
+                createdNewShelf: false
+            )
+
+        case .createNewShelf(let requestedCustomTitle):
+            return createShelfForExternalItems(items, requestedCustomTitle: requestedCustomTitle)
+        }
+    }
+
+    /// Reads existing file-backed items for `GetShelfItemsIntent` from the matching named shelf
+    /// (case-insensitive trimmed match) or across all open shelves when `shelfName` is omitted.
+    func fileItemsForIntent(shelfName: String?) -> ShelfFileQueryResult {
+        let descriptors = shelfLookupDescriptors()
+        let openCount = descriptors.filter { !$0.isDismissing }.count
+        let targetIDs = ExternalShelfTargetPolicy.resolveQueryShelfIDs(
+            shelfName: shelfName,
+            in: descriptors
+        )
+        let shelvesByID = Dictionary(uniqueKeysWithValues: shelves.map { ($0.id, $0) })
+
+        var candidates: [ShelfFileExportCandidate] = []
+        var matchedTitle: String?
+        let hasRequestedName = ExternalShelfTargetPolicy.normalizedShelfName(shelfName) != nil
+
+        for id in targetIDs {
+            guard let shelf = shelvesByID[id] else { continue }
+            if hasRequestedName && matchedTitle == nil {
+                matchedTitle = shelf.store.displayTitle
+            }
+            for item in shelf.store.items {
+                candidates.append(
+                    ShelfFileExportCandidate(
+                        fileURL: item.fileURL,
+                        displayName: item.displayName
+                    )
+                )
+            }
+        }
+
+        let fileURLs = AppIntentsPolicy.filterExistingFileURLs(from: candidates)
+        return ShelfFileQueryResult(
+            fileURLs: fileURLs,
+            matchedShelfTitle: matchedTitle,
+            openShelfCount: openCount
+        )
+    }
+
+    private func createShelfForExternalItems(
+        _ items: [ShelfItem],
+        requestedCustomTitle: String?
+    ) -> ExternalIngestionResult? {
+        dismissTemporaryEmptyShelves(keepingID: nil)
+        guard let shelf = createManualShelf(initialItems: items) else {
+            return nil
+        }
+        if let requestedCustomTitle {
+            shelf.store.setCustomTitle(requestedCustomTitle)
+        }
+        shelf.markActive()
+        let addedCount = shelf.store.items.count
+        let duplicateCount = max(0, items.count - addedCount)
+        return ExternalIngestionResult(
+            shelf: shelf,
+            addedCount: addedCount,
+            duplicateCount: duplicateCount,
+            createdNewShelf: true
+        )
+    }
+
+    private func prepareItemsForShelf(
+        _ items: [ShelfItem],
+        targetShelf: ShelfInstance
+    ) -> [ShelfItem] {
+        items.map { item in
+            guard let fileURL = item.fileURL else { return item }
+            let adopted = PasteboardHandler.adoptStagedFileIfNeeded(
+                fileURL,
+                into: targetShelf.store.stagingDirectory,
+                stagingRoot: stagingRoot
+            )
+            if adopted.isTemporaryCopy {
+                if adopted.url == fileURL && item.isTemporaryCopy {
+                    return item
+                }
+                return ShelfItem.fromFileURL(adopted.url, isTemporaryCopy: true)
+            }
+            return item
+        }
     }
 
     func createShelfFromClipboard(from pasteboard: NSPasteboard = .general) {
@@ -955,6 +1141,7 @@ final class ShelfManager {
     func focusOrToggleShelf(id: UUID) {
         guard let shelf = shelves.first(where: { $0.id == id }) else { return }
         if shelf.isVisible {
+            shelf.markActive()
             shelf.pendingDropGraceTask?.cancel()
             shelf.pendingDropGraceTask = nil
             shelf.pendingAutoHideTask?.cancel()
@@ -1562,6 +1749,7 @@ final class ShelfManager {
     func revealShelfFromAutoHide(_ shelf: ShelfInstance) {
         shelf.pendingAutoHideTask?.cancel()
         shelf.pendingAutoHideTask = nil
+        shelf.markActive()
 
         guard shelf.isAutoHidden else { return }
         shelf.isAutoHidden = false
@@ -2566,6 +2754,7 @@ final class ShelfManager {
         shelf.temporaryTriggerAnchor = nil
         shelf.hasEnteredTemporaryShelf = false
         shelf.store.addMany(items)
+        shelf.markActive()
         revealShelfFromAutoHide(shelf)
         scheduleAutoHideIfEligible(shelf, delay: Constants.Shelf.postDropPeekGrace)
     }

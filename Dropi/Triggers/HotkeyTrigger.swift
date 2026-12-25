@@ -17,6 +17,9 @@ nonisolated struct HotkeyShortcut: Equatable, Hashable, Sendable {
     /// ANSI `D` virtual key code (`kVK_ANSI_D == 2`).
     static let defaultKeyCode: UInt16 = 2
 
+    /// ANSI `F` virtual key code (`kVK_ANSI_F == 3`).
+    static let defaultFinderSelectionKeyCode: UInt16 = 3
+
     /// Default modifiers: Option + Shift (`⌥⇧`).
     static let defaultModifierRawValue: UInt =
         NSEvent.ModifierFlags.option.rawValue
@@ -28,8 +31,16 @@ nonisolated struct HotkeyShortcut: Equatable, Hashable, Sendable {
         modifierRawValue: defaultModifierRawValue
     )
 
+    /// Default global Send Finder Selection hotkey: `Option+Shift+F` (`⌥⇧F`).
+    static let defaultFinderSelectionShortcut = HotkeyShortcut(
+        keyCode: defaultFinderSelectionKeyCode,
+        modifierRawValue: defaultModifierRawValue
+    )
+
     static let keyCodeDefaultsKey = "hotkeyKeyCode"
     static let modifiersDefaultsKey = "hotkeyModifiers"
+    static let finderSelectionKeyCodeDefaultsKey = "finderSelectionHotkeyKeyCode"
+    static let finderSelectionModifiersDefaultsKey = "finderSelectionHotkeyModifiers"
 
     /// Modifier-only macOS virtual key codes that cannot serve as a shortcut's primary key.
     static let modifierOnlyKeyCodes: Set<UInt16> = [54, 55, 56, 57, 58, 59, 60, 61, 62, 63]
@@ -59,6 +70,10 @@ nonisolated struct HotkeyShortcut: Equatable, Hashable, Sendable {
 
     var isDefault: Bool {
         self == Self.defaultShortcut
+    }
+
+    var isFinderSelectionDefault: Bool {
+        self == Self.defaultFinderSelectionShortcut
     }
 
     /// Carbon `RegisterEventHotKey` modifier bitmask (`cmdKey`, `shiftKey`, `optionKey`, `controlKey`).
@@ -97,8 +112,22 @@ nonisolated struct HotkeyShortcut: Equatable, Hashable, Sendable {
     }
 
     static func load(from defaults: UserDefaults) -> HotkeyShortcut {
-        guard let storedKeyCode = intValue(forKey: keyCodeDefaultsKey, in: defaults),
-              let storedModifiers = intValue(forKey: modifiersDefaultsKey, in: defaults),
+        load(
+            from: defaults,
+            keyCodeKey: keyCodeDefaultsKey,
+            modifiersKey: modifiersDefaultsKey,
+            defaultShortcut: defaultShortcut
+        )
+    }
+
+    static func load(
+        from defaults: UserDefaults,
+        keyCodeKey: String,
+        modifiersKey: String,
+        defaultShortcut: HotkeyShortcut
+    ) -> HotkeyShortcut {
+        guard let storedKeyCode = intValue(forKey: keyCodeKey, in: defaults),
+              let storedModifiers = intValue(forKey: modifiersKey, in: defaults),
               storedKeyCode >= 0,
               storedKeyCode <= Int(UInt16.max),
               storedModifiers > 0 else {
@@ -113,9 +142,28 @@ nonisolated struct HotkeyShortcut: Equatable, Hashable, Sendable {
     }
 
     static func save(_ shortcut: HotkeyShortcut, to defaults: UserDefaults) {
+        save(
+            shortcut,
+            to: defaults,
+            keyCodeKey: keyCodeDefaultsKey,
+            modifiersKey: modifiersDefaultsKey,
+            defaultShortcut: defaultShortcut,
+            isDemoMode: false
+        )
+    }
+
+    static func save(
+        _ shortcut: HotkeyShortcut,
+        to defaults: UserDefaults,
+        keyCodeKey: String,
+        modifiersKey: String,
+        defaultShortcut: HotkeyShortcut,
+        isDemoMode: Bool = false
+    ) {
+        guard !isDemoMode else { return }
         let normalized = shortcut.isValid ? shortcut : defaultShortcut
-        defaults.set(Int(normalized.keyCode), forKey: keyCodeDefaultsKey)
-        defaults.set(Int(normalized.modifierRawValue), forKey: modifiersDefaultsKey)
+        defaults.set(Int(normalized.keyCode), forKey: keyCodeKey)
+        defaults.set(Int(normalized.modifierRawValue), forKey: modifiersKey)
     }
 
     static func reset(in defaults: UserDefaults) {
@@ -206,6 +254,7 @@ final class HotkeyTrigger: ShelfTrigger {
     }
 
     private let carbonInstanceID: UInt32
+    private let defaultShortcut: HotkeyShortcut
     private var carbonHotKeyRef: EventHotKeyRef?
     private var globalMonitor: Any?
     private var localMonitor: Any?
@@ -233,7 +282,7 @@ final class HotkeyTrigger: ShelfTrigger {
         }
     }
 
-    var shortcut: HotkeyShortcut = .defaultShortcut {
+    var shortcut: HotkeyShortcut {
         didSet {
             guard isStarted, isEnabled, !isSuspendedForRecording, oldValue != shortcut else { return }
             installMonitors()
@@ -258,10 +307,12 @@ final class HotkeyTrigger: ShelfTrigger {
         carbonHotKeyRef != nil || localMonitor != nil || globalMonitor != nil
     }
 
-    init() {
+    init(defaultShortcut: HotkeyShortcut = .defaultShortcut) {
         let allocatedID = Self.nextCarbonHotKeyID
         Self.nextCarbonHotKeyID &+= 1
         self.carbonInstanceID = allocatedID
+        self.defaultShortcut = defaultShortcut
+        self.shortcut = defaultShortcut
     }
 
     func start() {
@@ -322,7 +373,7 @@ final class HotkeyTrigger: ShelfTrigger {
 
         Self.installSharedCarbonEventHandlerIfNeeded()
 
-        let activeShortcut = shortcut.isValid ? shortcut : .defaultShortcut
+        let activeShortcut = shortcut.isValid ? shortcut : defaultShortcut
         var hotKeyRef: EventHotKeyRef?
         let hotKeyID = EventHotKeyID(signature: Self.carbonSignature, id: carbonInstanceID)
         let status = RegisterEventHotKey(

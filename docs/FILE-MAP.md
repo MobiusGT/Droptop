@@ -3,7 +3,7 @@
 | Layer | File Path | Key Symbols / Responsibilities |
 | --- | --- | --- |
 | App | `Dropi/App/DropiApp.swift` | `DropiApp` — SwiftUI entry, hosts `AppDelegate` |
-| App | `Dropi/App/AppDelegate.swift` | `AppDelegate` — status item/menu, `ShelfManager` boot, `--demo-mode` / `--demo-scene` / `--demo-settings` |
+| App | `Dropi/App/AppDelegate.swift` | `AppDelegate` — status item/menu, `ShelfManager` boot, Services provider & Finder hotkey lifecycle, `--demo-mode` |
 | App | `Dropi/App/Permissions.swift` | `Permissions` — Accessibility / Input Monitoring checks for event taps |
 | DragDrop | `Dropi/DragDrop/PasteboardHandler.swift` | `PasteboardHandler`, `PromiseURLCollector` — file/URL/promise extraction, staging |
 | DragDrop | `Dropi/DragDrop/ShelfDropContainerView.swift` | `ShelfDropContainerView`, `ShelfDropHighlightState` — `NSDraggingDestination` |
@@ -17,7 +17,9 @@
 | Models | `Dropi/Models/ShelfStore.swift` | `ShelfStore` — items, custom titles/inline rename, undo tombstones, staging dir lifecycle |
 | Models | `Dropi/Models/ShelfTheme.swift` | `ShelfTheme`, `ResolvedShelfPalette`, `AutoHideTabStyle`, `ShelfThemeRandomPicker` |
 | Models | `Dropi/Models/ShelfVisibilityPolicy.swift` | `ShelfHideBehaviorMode`, `FullscreenAppBlacklistPolicy`, `ShelfVisibilityTransition`, `ShelfMenuBarUnhidePlanner`, `ShelfEdgeSlideGeometry` |
-| Shelf | `Dropi/Shelf/ShelfManager.swift` | `ShelfManager`, `ShelfInstance` — create/show/hide shelves, `showForEdgeDrag`, `handleExternalDragMoved`, `dismissTemporaryEmptyShelves` |
+| OSIntegrations | `Dropi/OSIntegrations/OSIntegrationPolicy.swift`, `FinderSelectionReader.swift` | `FinderSelectionPolicy`, `HotkeyConflictPolicy`, `ServicesPasteboardPolicy`, `ExternalShelfTargetPolicy`, `AppIntentsPolicy`, `FinderSelectionReader`, `FinderSelectionHotkeyController` |
+| OSIntegrations | `Dropi/OSIntegrations/LaplacesBoxServicesProvider.swift`, `LaplacesBoxAppIntents.swift` | `LaplacesBoxServicesProvider`, `ServicesPasteboardExtractor`, `AddFilesToShelfIntent`, `GetShelfItemsIntent`, `LaplacesBoxShortcuts`, `IntentFileStagingHelper` |
+| Shelf | `Dropi/Shelf/ShelfManager.swift` | `ShelfManager`, `ShelfInstance` — create/show/hide shelves, `ingestExternalItems`, `fileItemsForIntent`, edge drag |
 | Shelf | `Dropi/Shelf/ShelfWindow.swift` | `ShelfWindow` (`NSPanel`), `ShelfGlassSurfaceView` — key handling, arrow navigation |
 | Shelf | `Dropi/Shelf/ShelfViewController.swift` | `ShelfViewController` — hosts `ShelfContentView`, selection, Quick Look |
 | Shelf | `Dropi/Shelf/SettingsWindow.swift` | `SettingsWindow` — floating Settings panel |
@@ -42,10 +44,10 @@
 | Views | `Dropi/Views/FilenameTooltipWindow.swift` | `FilenameTooltipController`, `FilenameTooltipLayout` |
 | Views | `Dropi/Views/DropZoneView.swift`, `AutoHideTabView.swift`, `HoverDarkenModifier.swift` | Empty drop zone, auto-hide tab, hover darkening |
 | Tests | `DropiTests/DisplayGeometryTests.swift` | Swift Testing: geometry, seam lock, sensitivity, 20% glow, `TemporaryEmptyShelfPolicy` |
-| Tests | `DropiTests/ShelfInteractionTests.swift`, `ShelfCoreUpgradesTests.swift`, `ShelfVisibilityTests.swift`, `ShelfFilingAndReorderTests.swift`, `UtilityFeaturesTests.swift` | Drag/auto-close, named shelves/undo, blacklist/hide/slide, filing/reorder/VoiceOver, archive, demo seed |
+| Tests | `DropiTests/ShelfInteractionTests.swift`, `ShelfCoreUpgradesTests.swift`, `ShelfVisibilityTests.swift`, `ShelfFilingAndReorderTests.swift`, `OSIntegrationsTests.swift`, `UtilityFeaturesTests.swift` | Drag/auto-close, named shelves/undo, blacklist/hide/slide, filing/reorder/VoiceOver, OS integrations, archive, demo seed |
 | Tests | `DropiTests/ShelfQuickLookTests.swift`, `PerformanceReliabilityTests.swift` | Quick Look navigation, perf/reliability (XCTest) |
 | Tests | `DropiTests/Pasteboard*`, `PromiseWrite*`, `Staged*`, `StagingSecurityTests.swift` | Pasteboard extraction, promises, staging ownership/security |
-| Project | `Dropi.xcodeproj/project.pbxproj` | `PRODUCT_NAME = "Laplace's Box"`, module `Droptop`, arm64, macOS 27.0, 1.1.0 |
+| Project | `Dropi/Info.plist`, `Dropi.xcodeproj/project.pbxproj` | `NSServices`, `NSAppleEventsUsageDescription`, `PRODUCT_NAME = "Laplace's Box"`, module `Droptop`, arm64, macOS 27.0, 1.1.0 |
 | Project | `Dropi.xcodeproj/xcshareddata/xcschemes/Dropi.xcscheme` | Shared scheme, `BuildableName = "Laplace's Box.app"` + `DropiTests.xctest` |
 | CI | `.github/workflows/release.yml` | Manual release: test → Release arm64 → ad-hoc sign → DMG → `gh release` |
 | DMG | `scripts/dmg/generate_background.py` | Pillow @1x/@2x background + Retina TIFF (`--app-name`, `--tiff`) |

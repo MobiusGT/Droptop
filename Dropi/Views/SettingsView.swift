@@ -9,6 +9,7 @@ struct SettingsView: View {
 
     @State private var isThemesExpanded = false
     @State private var isRecordingHotkey = false
+    @State private var isRecordingFinderHotkey = false
 
     private let themeColumns = [
         GridItem(.flexible(), spacing: 7),
@@ -44,9 +45,29 @@ struct SettingsView: View {
             settings.refreshLaunchAtLoginStatus()
             ShelfManager.shared?.refreshPermissionsIfNeeded()
         }
-        .onDisappear {
-            if isRecordingHotkey {
+        .onChange(of: settings.hotkeyEnabled) { _, enabled in
+            if !enabled && isRecordingHotkey {
                 isRecordingHotkey = false
+                let recordingAny = isRecordingFinderHotkey
+                settings.isRecordingHotkey = recordingAny
+                onKeyFocusChange(recordingAny)
+            }
+            if !enabled {
+                settings.hotkeyRegistrationError = nil
+            }
+        }
+        .onChange(of: settings.finderSelectionHotkeyEnabled) { _, enabled in
+            if !enabled && isRecordingFinderHotkey {
+                isRecordingFinderHotkey = false
+                let recordingAny = isRecordingHotkey
+                settings.isRecordingHotkey = recordingAny
+                onKeyFocusChange(recordingAny)
+            }
+        }
+        .onDisappear {
+            if isRecordingHotkey || isRecordingFinderHotkey {
+                isRecordingHotkey = false
+                isRecordingFinderHotkey = false
                 settings.isRecordingHotkey = false
                 onKeyFocusChange(false)
             }
@@ -809,9 +830,13 @@ struct SettingsView: View {
                     Spacer()
 
                     Button {
+                        if isRecordingFinderHotkey {
+                            isRecordingFinderHotkey = false
+                        }
                         isRecordingHotkey.toggle()
-                        settings.isRecordingHotkey = isRecordingHotkey
-                        onKeyFocusChange(isRecordingHotkey)
+                        let recordingAny = isRecordingHotkey || isRecordingFinderHotkey
+                        settings.isRecordingHotkey = recordingAny
+                        onKeyFocusChange(recordingAny)
                     } label: {
                         Text(isRecordingHotkey ? "Press keys…" : settings.hotkeyDisplayString)
                             .font(.system(size: 11.5, weight: .medium, design: .monospaced))
@@ -834,10 +859,11 @@ struct SettingsView: View {
                     Button {
                         if isRecordingHotkey {
                             isRecordingHotkey = false
-                            settings.isRecordingHotkey = false
-                            onKeyFocusChange(false)
+                            let recordingAny = isRecordingHotkey || isRecordingFinderHotkey
+                            settings.isRecordingHotkey = recordingAny
+                            onKeyFocusChange(recordingAny)
                         }
-                        settings.resetHotkeyToDefault()
+                        _ = settings.resetHotkeyToDefault()
                     } label: {
                         Text("Reset")
                             .font(.system(size: 10.5, weight: .medium))
@@ -864,14 +890,16 @@ struct SettingsView: View {
                     HotkeyRecorder(
                         isRecording: $isRecordingHotkey,
                         onRecord: { keyCode, modifiers in
-                            settings.updateHotkey(keyCode: keyCode, modifiers: modifiers)
-                            settings.isRecordingHotkey = false
-                            onKeyFocusChange(false)
+                            _ = settings.updateHotkey(keyCode: keyCode, modifiers: modifiers)
+                            let recordingAny = isRecordingFinderHotkey
+                            settings.isRecordingHotkey = recordingAny
+                            onKeyFocusChange(recordingAny)
                         },
                         onCancel: {
                             isRecordingHotkey = false
-                            settings.isRecordingHotkey = false
-                            onKeyFocusChange(false)
+                            let recordingAny = isRecordingFinderHotkey
+                            settings.isRecordingHotkey = recordingAny
+                            onKeyFocusChange(recordingAny)
                         }
                     )
                 )
@@ -891,6 +919,119 @@ struct SettingsView: View {
                     .padding(.top, 2)
                 } else {
                     Text("Summons a shelf under the cursor (default \(HotkeyShortcut.defaultShortcut.displayString)).")
+                        .font(.system(size: 10))
+                        .foregroundStyle(palette.secondaryTextColor)
+                        .padding(.horizontal, 10)
+                        .padding(.top, 2)
+                }
+            }
+
+            settingsToggle(
+                "Send Finder selection",
+                subtitle: "Sends selected Finder files directly to a shelf",
+                icon: "tray.and.arrow.down",
+                isOn: $settings.finderSelectionHotkeyEnabled
+            )
+            .padding(.top, 2)
+
+            if settings.finderSelectionHotkeyEnabled {
+                HStack(spacing: 6) {
+                    Text("Shortcut")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(palette.secondaryTextColor)
+
+                    Spacer()
+
+                    Button {
+                        if isRecordingHotkey {
+                            isRecordingHotkey = false
+                        }
+                        isRecordingFinderHotkey.toggle()
+                        let recordingAny = isRecordingHotkey || isRecordingFinderHotkey
+                        settings.isRecordingHotkey = recordingAny
+                        onKeyFocusChange(recordingAny)
+                    } label: {
+                        Text(isRecordingFinderHotkey ? "Press keys…" : settings.finderSelectionHotkeyDisplayString)
+                            .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                            .foregroundStyle(palette.primaryTextColor)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6)
+                                    .fill(isRecordingFinderHotkey ? palette.accentColor.opacity(0.24) : palette.controlFill)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6)
+                                    .strokeBorder(isRecordingFinderHotkey ? palette.accentColor.opacity(0.65) : palette.borderColor, lineWidth: 1)
+                            )
+                            .hoverDarken(in: RoundedRectangle(cornerRadius: 6))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Click to record a global shortcut for sending Finder's selection to a shelf (Esc to cancel)")
+
+                    Button {
+                        if isRecordingFinderHotkey {
+                            isRecordingFinderHotkey = false
+                            let recordingAny = isRecordingHotkey || isRecordingFinderHotkey
+                            settings.isRecordingHotkey = recordingAny
+                            onKeyFocusChange(recordingAny)
+                        }
+                        _ = settings.resetFinderSelectionHotkeyToDefault()
+                    } label: {
+                        Text("Reset")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(palette.secondaryTextColor)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 4)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6)
+                                    .fill(palette.controlFill)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6)
+                                    .strokeBorder(palette.borderColor, lineWidth: 1)
+                            )
+                            .hoverDarken(in: RoundedRectangle(cornerRadius: 6))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(settings.finderSelectionHotkeyShortcut.isFinderSelectionDefault)
+                    .opacity(settings.finderSelectionHotkeyShortcut.isFinderSelectionDefault ? 0.45 : 1.0)
+                    .help("Reset shortcut to Option+Shift+F")
+                }
+                .padding(.horizontal, 10)
+                .background(
+                    HotkeyRecorder(
+                        isRecording: $isRecordingFinderHotkey,
+                        onRecord: { keyCode, modifiers in
+                            _ = settings.updateFinderSelectionHotkey(keyCode: keyCode, modifiers: modifiers)
+                            let recordingAny = isRecordingHotkey
+                            settings.isRecordingHotkey = recordingAny
+                            onKeyFocusChange(recordingAny)
+                        },
+                        onCancel: {
+                            isRecordingFinderHotkey = false
+                            let recordingAny = isRecordingHotkey
+                            settings.isRecordingHotkey = recordingAny
+                            onKeyFocusChange(recordingAny)
+                        }
+                    )
+                )
+
+                if let finderError = settings.finderSelectionHotkeyError {
+                    HStack(alignment: .top, spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(palette.secondaryTextColor)
+                            .padding(.top, 1)
+                        Text(finderError)
+                            .font(.system(size: 10))
+                            .foregroundStyle(palette.secondaryTextColor)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.top, 2)
+                } else {
+                    Text("Sends the current Finder selection to a shelf (default \(HotkeyShortcut.defaultFinderSelectionShortcut.displayString)).")
                         .font(.system(size: 10))
                         .foregroundStyle(palette.secondaryTextColor)
                         .padding(.horizontal, 10)
