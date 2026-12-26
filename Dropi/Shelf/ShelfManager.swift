@@ -349,7 +349,7 @@ final class ShelfManager {
         screen: NSScreen,
         fromEdgeTrigger: Bool = true
     ) {
-        if fromEdgeTrigger && isDisplaySuppressed(for: screen) {
+        if isDisplaySuppressed(for: screen) {
             return
         }
         lastEdgeUsed = edge
@@ -473,6 +473,7 @@ final class ShelfManager {
             return nil
         }
 
+        guard !isDisplaySuppressed(for: screen) else { return nil }
         let display = DisplayDescriptor(
             id: 0,
             frame: screen.frame,
@@ -482,7 +483,8 @@ final class ShelfManager {
         let closestEdge: ScreenEdge = location.x < screen.visibleFrame.midX ? .left : .right
 
         if let existingUnderCursor = shelves.first(where: {
-            $0.isVisible && !$0.isAutoHidden && $0.panel.frame.contains(location)
+            !$0.isDismissing && $0.visibilityState.shouldBeVisible
+                && $0.isVisible && !$0.isAutoHidden && $0.panel.frame.contains(location)
         }) {
             if existingUnderCursor.store.items.isEmpty && !existingUnderCursor.store.isPinned {
                 closeShelf(id: existingUnderCursor.id)
@@ -504,7 +506,9 @@ final class ShelfManager {
             margin: Constants.Shelf.edgeMargin
         )
 
-        if let emptyShelf = shelves.first(where: { !$0.isDismissing && $0.store.items.isEmpty }) {
+        if let emptyShelf = shelves.first(where: {
+            !$0.isDismissing && $0.visibilityState.shouldBeVisible && $0.store.items.isEmpty
+        }) {
             emptyShelf.pendingDropGraceTask?.cancel()
             emptyShelf.pendingDropGraceTask = nil
             emptyShelf.pendingAutoHideTask?.cancel()
@@ -757,19 +761,9 @@ final class ShelfManager {
 
             let prepared = prepareItemsForShelf(items, targetShelf: shelf)
             let beforeCount = shelf.store.items.count
-            let beforeIDs = Set(shelf.store.items.map(\.id))
             shelf.store.addMany(prepared)
-            let afterIDs = Set(shelf.store.items.map(\.id))
             let addedCount = max(0, shelf.store.items.count - beforeCount)
             let duplicateCount = max(0, prepared.count - addedCount)
-
-            // If an adopted staged copy was deduplicated by `addMany`, remove the unused copy.
-            let newlyAdoptedOrphans = prepared.filter { item in
-                item.isTemporaryCopy && !beforeIDs.contains(item.id) && !afterIDs.contains(item.id)
-            }
-            if !newlyAdoptedOrphans.isEmpty {
-                ShelfStore.purgeOrphanedTemporaryFiles(in: newlyAdoptedOrphans)
-            }
 
             shelf.markActive()
 
@@ -777,7 +771,7 @@ final class ShelfManager {
                 unhideShelfManually(id: shelf.id, animated: true)
             } else if !shelf.isVisible && !shelf.isSuppressedByFullscreenBlacklist {
                 presentExistingShelf(shelf)
-            } else if shelf.isAutoHidden {
+            } else if shelf.isAutoHidden && !shelf.isSuppressedByFullscreenBlacklist {
                 revealShelfFromAutoHide(shelf)
                 scheduleAutoHideIfEligible(shelf, delay: Constants.Shelf.postDropPeekGrace)
             } else if shelf.isVisible && !shelf.isSuppressedByFullscreenBlacklist {
@@ -844,6 +838,10 @@ final class ShelfManager {
         guard let shelf = createManualShelf(initialItems: items) else {
             return nil
         }
+        guard !shelf.store.items.isEmpty else {
+            closeShelf(id: shelf.id, animated: false)
+            return nil
+        }
         if let requestedCustomTitle {
             shelf.store.setCustomTitle(requestedCustomTitle)
         }
@@ -862,7 +860,7 @@ final class ShelfManager {
         _ items: [ShelfItem],
         targetShelf: ShelfInstance
     ) -> [ShelfItem] {
-        items.map { item in
+        items.compactMap { item in
             guard let fileURL = item.fileURL else { return item }
             let adopted = PasteboardHandler.adoptStagedFileIfNeeded(
                 fileURL,
@@ -875,7 +873,8 @@ final class ShelfManager {
                 }
                 return ShelfItem.fromFileURL(adopted.url, isTemporaryCopy: true)
             }
-            return item
+            // A failed adoption must not retain an IntentFile that expires after perform().
+            return item.isTemporaryCopy ? nil : item
         }
     }
 
@@ -922,8 +921,9 @@ final class ShelfManager {
             )
             shelf.isManuallyHidden = result.nextState.isManuallyHidden
             shelf.isSuppressedByFullscreenBlacklist = result.nextState.isSuppressedByFullscreenBlacklist
-            guard result.nextState.shouldBeVisible else { continue }
-            if !shelf.isVisible {
+            if !result.nextState.shouldBeVisible {
+                if shelf.isVisible { hideShelfForVisibilityChange(shelf, animated: true) }
+            } else if result.action == .slideInFromEdge || !shelf.isVisible {
                 presentExistingShelf(shelf)
             }
         }
@@ -1065,14 +1065,9 @@ final class ShelfManager {
         now: Date = Date(),
         synchronousCleanup: Bool = false
     ) {
-        guard let pushed = closedShelvesUndoBuffer.push(
-            shelves: snapshots,
-            now: now,
-            synchronousCleanup: synchronousCleanup
-        ) else {
-            return
-        }
-        ShelfStore.registerProtectedTombstoneFiles(pushed.tombstonedTemporaryFiles)
+        // Protect the incoming snapshot before push expires or evicts older references.
+        ShelfStore.registerProtectedTombstoneFiles(snapshots.flatMap(\.tombstonedTemporaryFiles))
+        closedShelvesUndoBuffer.push(shelves: snapshots, now: now, synchronousCleanup: synchronousCleanup)
         rescheduleClosedShelvesUndoExpirationTask(relativeTo: now)
     }
 
@@ -1139,8 +1134,12 @@ final class ShelfManager {
     }
 
     func focusOrToggleShelf(id: UUID) {
-        guard let shelf = shelves.first(where: { $0.id == id }) else { return }
-        if shelf.isVisible {
+        guard let shelf = shelves.first(where: { $0.id == id && !$0.isDismissing }) else { return }
+        if shelf.isManuallyHidden {
+            unhideShelfManually(id: shelf.id)
+        } else if shelf.isSuppressedByFullscreenBlacklist {
+            return
+        } else if shelf.isVisible {
             shelf.markActive()
             shelf.pendingDropGraceTask?.cancel()
             shelf.pendingDropGraceTask = nil
@@ -1165,9 +1164,7 @@ final class ShelfManager {
                 }
             }
             scheduleAutoHideIfEligible(shelf, delay: Constants.Shelf.postDropPeekGrace)
-        } else if shelf.isManuallyHidden {
-            unhideShelfManually(id: shelf.id)
-        } else if !shelf.isSuppressedByFullscreenBlacklist {
+        } else {
             presentExistingShelf(shelf)
         }
     }
@@ -2115,7 +2112,8 @@ final class ShelfManager {
         shelves.append(shelf)
 
         shelf.visibilityGeneration &+= 1
-        if animateIn {
+        shelf.isSuppressedByFullscreenBlacklist = isDisplaySuppressed(for: screen)
+        if animateIn && !shelf.isSuppressedByFullscreenBlacklist {
             panel.slideInFromEdge(
                 startFrame: slideStart.startFrame,
                 targetFrame: targetFrame,
@@ -2139,6 +2137,8 @@ final class ShelfManager {
     ) -> ShelfInstance {
         let usedIDs = Set(shelves.map(\.id))
         let reuseOriginalID = !usedIDs.contains(snapshot.id)
+        // Finish the previous shelf's queued directory cleanup before reusing its path.
+        if reuseOriginalID { ShelfStore.waitForPendingCleanup() }
         let restoredID = reuseOriginalID ? snapshot.id : UUID()
         let usedNumbers = Set(shelves.map { $0.store.shelfNumber })
         let restoredNumber = usedNumbers.contains(snapshot.shelfNumber)
@@ -2250,7 +2250,8 @@ final class ShelfManager {
         shelves.append(shelf)
 
         shelf.visibilityGeneration &+= 1
-        if animateIn {
+        shelf.isSuppressedByFullscreenBlacklist = isDisplaySuppressed(for: screen)
+        if animateIn && !shelf.isSuppressedByFullscreenBlacklist {
             let slideStart = edgeSlideStartFrame(for: targetFrame, edge: snapshot.dockedEdge, on: screen)
             panel.slideInFromEdge(
                 startFrame: slideStart.startFrame,
@@ -2602,7 +2603,7 @@ final class ShelfManager {
             ?? NSScreen.screens.first
         let currentFrame = panel.frame
         let slideEnd = screen.map { edgeSlideStartFrame(for: currentFrame, edge: shelf.dockedEdge, on: $0) }
-            ?? (currentFrame, true)
+            ?? (startFrame: currentFrame, isSharedEdge: true)
 
         panel.slideOutToEdge(
             endFrame: slideEnd.startFrame,
@@ -2659,7 +2660,7 @@ final class ShelfManager {
         let screen = resolveScreen(for: shelf) ?? DisplayGeometry.screen(containing: panel.frame.origin) ?? NSScreen.screens.first
         let currentFrame = panel.frame
         let slideEnd = screen.map { edgeSlideStartFrame(for: currentFrame, edge: shelf.dockedEdge, on: $0) }
-            ?? (currentFrame, true)
+            ?? (startFrame: currentFrame, isSharedEdge: true)
 
         panel.slideOutToEdge(
             endFrame: slideEnd.startFrame,

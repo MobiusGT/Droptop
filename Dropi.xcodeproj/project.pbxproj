@@ -21,9 +21,22 @@
 		F4351CB02F6369F600D167CA /* DropiTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = DropiTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		8D791E352F6369F500D167CA /* Exceptions for "Dropi" folder in "Dropi" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = F4351C9A2F6369F500D167CA /* Dropi */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
+
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		F4351C9D2F6369F500D167CA /* Dropi */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				8D791E352F6369F500D167CA /* Exceptions for "Dropi" folder in "Dropi" target */,
+			);
 			path = Dropi;
 			sourceTree = "<group>";
 		};

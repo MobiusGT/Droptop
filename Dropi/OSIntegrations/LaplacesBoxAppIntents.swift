@@ -81,9 +81,10 @@ nonisolated enum IntentFileStagingHelper {
                        ),
                        seenPaths.insert(stagedURL.path).inserted {
                         entries.append(ResolvedFileEntry(url: stagedURL, isTemporaryCopy: true))
-                        continue
                     }
                 }
+                // A missing file or failed folder copy must not become an empty data file.
+                continue
             }
 
             // Data-backed IntentFile fallback: write payload to transfer staging.
@@ -168,7 +169,7 @@ nonisolated enum IntentFileStagingHelper {
 // MARK: - Shortcuts App Intents
 
 /// Adds one or more files from Shortcuts into an open or new Laplace's Box shelf.
-nonisolated struct AddFilesToShelfIntent: AppIntent {
+struct AddFilesToShelfIntent: AppIntent {
     static let title: LocalizedStringResource = "Add Files to Shelf"
     static let description: IntentDescription? = IntentDescription(
         "Adds files or folders to a Laplace's Box shelf.",
@@ -195,6 +196,7 @@ nonisolated struct AddFilesToShelfIntent: AppIntent {
         }
     }
 
+    @concurrent
     func perform() async throws -> some IntentResult & ProvidesDialog {
         let resolvedBatch = IntentFileStagingHelper.resolveIncomingFiles(files)
         defer {
@@ -247,7 +249,7 @@ nonisolated struct AddFilesToShelfIntent: AppIntent {
 }
 
 /// Returns file-backed items currently held on a matching Laplace's Box shelf (or all open shelves).
-nonisolated struct GetShelfItemsIntent: AppIntent {
+struct GetShelfItemsIntent: AppIntent {
     static let title: LocalizedStringResource = "Get Shelf Items"
     static let description: IntentDescription? = IntentDescription(
         "Returns file-backed items from an open Laplace's Box shelf, or from all open shelves.",
@@ -268,6 +270,7 @@ nonisolated struct GetShelfItemsIntent: AppIntent {
         }
     }
 
+    @concurrent
     func perform() async throws -> some IntentResult & ReturnsValue<[IntentFile]> & ProvidesDialog {
         let requestedShelfName = shelfName
         let snapshot = await MainActor.run { () -> ShelfFileQueryResult in

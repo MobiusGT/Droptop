@@ -581,9 +581,9 @@ final class PerformanceReliabilityTests: XCTestCase {
         XCTAssertNil(coordinator.hoveredItemID)
     }
 
-    func testHostAppMarketingVersionIs101() {
+    func testHostAppMarketingVersionIs110() {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
-        XCTAssertEqual(version, "1.0.1")
+        XCTAssertEqual(version, "1.1.0")
     }
 
     func testEdgeCreationSensitivityZonesAndPersistence() {

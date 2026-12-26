@@ -275,6 +275,32 @@ struct ShelfRemovalUndoTests {
         #expect(FileManager.default.fileExists(atPath: staged.batchDir.path) == false)
     }
 
+    @Test("Repeated removal releases each staged reference and preserves a pasted-back live copy")
+    func sharedStagedReferencesBalance() throws {
+        let workspace = try makeIsolatedWorkspace()
+        defer { try? FileManager.default.removeItem(at: workspace.baseDir) }
+        let store = ShelfStore(shelfNumber: 1, stagingRoot: workspace.stagingRoot, undoMaxDepth: 1)
+        defer { store.cleanupStagingDirectory(synchronous: true) }
+        let staged = try stageTempFile(named: "Shared.txt", contents: "keep", in: store)
+        let now = Date()
+        for _ in 0..<2 {
+            #expect(store.add(staged.item))
+            store.remove(staged.item, now: now, synchronousCleanup: true)
+        }
+        #expect(try Data(contentsOf: staged.fileURL) == Data("keep".utf8))
+        store.purgeUndoHistory(synchronous: true)
+        #expect(!ShelfStore.isProtectedTombstoneURL(staged.fileURL))
+        #expect(!FileManager.default.fileExists(atPath: staged.fileURL.path))
+
+        let pasted = try stageTempFile(named: "Live.txt", contents: "live", in: store)
+        #expect(store.add(pasted.item))
+        store.remove(pasted.item, now: now)
+        #expect(store.add(ShelfItem.fromFileURL(pasted.fileURL, isTemporaryCopy: true)))
+        store.purgeExpiredUndoHistory(now: now.addingTimeInterval(60), synchronous: true)
+        #expect(!ShelfStore.isProtectedTombstoneURL(pasted.fileURL))
+        #expect(try Data(contentsOf: pasted.fileURL) == Data("live".utf8))
+    }
+
     @Test("Eviction, expiration, and termination purge tombstoned temp files while never deleting user-owned originals")
     func evictionExpirationAndShutdownNeverDeleteUserOriginals() throws {
         let workspace = try makeIsolatedWorkspace()

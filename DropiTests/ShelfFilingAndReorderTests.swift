@@ -278,6 +278,27 @@ struct ShelfFilingExecutionTests {
         #expect(store.items.map(\.id) == [item.id])
     }
 
+    @Test("Move files the selected link without moving its target or replacing a dangling link")
+    func movePreservesLinkTarget() throws {
+        let ws = try makeIsolatedWorkspace()
+        defer { try? FileManager.default.removeItem(at: ws.baseDir) }
+        let original = ws.sourceDir.appendingPathComponent("Original.txt")
+        let link = ws.sourceDir.appendingPathComponent("Shortcut.txt")
+        let existing = ws.destDir.appendingPathComponent("Shortcut.txt")
+        try Data("original".utf8).write(to: original)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: original)
+        try FileManager.default.createSymbolicLink(atPath: existing.path, withDestinationPath: "missing")
+        let item = ShelfItem.fromFileURL(link)
+        let outcome = ShelfFilingPolicy.execute(
+            operation: .move, items: [try #require(item.filingItemDescriptor)], to: ws.destDir
+        )
+        let moved = try #require(outcome.destinationURLs.first)
+        #expect(moved.lastPathComponent == "Shortcut 2.txt")
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: existing.path) == "missing")
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: moved.path) == original.path)
+        #expect(try Data(contentsOf: original) == Data("original".utf8))
+    }
+
     @Test("Move to… moves user-owned files, handles multi-selection, skips non-files, and removes moved items from shelf")
     func moveToMultiSelectionAndNonFileSkipping() throws {
         let ws = try makeIsolatedWorkspace()

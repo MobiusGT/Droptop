@@ -592,6 +592,19 @@ nonisolated struct ShelfEdgeSlideGeometryTests {
         #expect(!rightResult.frame.intersects(Self.leftDisplay.frame))
     }
 
+    @Test("A shelf straddling the top of a shorter neighbor stays on its own display")
+    func partiallySharedEdgeClampsEntireSlide() {
+        let result = ShelfEdgeSlideGeometry.offEdgeFrame(
+            for: CGRect(x: 1448, y: 850, width: 282, height: 240),
+            edge: .left,
+            on: Self.rightDisplay,
+            in: [Self.leftDisplay, Self.rightDisplay]
+        )
+        #expect(result.isSharedEdge)
+        #expect(Self.rightDisplay.frame.contains(result.frame))
+        #expect(!Self.leftDisplay.frame.intersects(result.frame))
+    }
+
     @Test("Overhanging portion of a taller monitor above an adjacent display slides as an outer edge")
     func overhangingVerticalRegionSlidesAsOuterEdge() {
         let dual = [Self.leftDisplay, Self.rightDisplay]

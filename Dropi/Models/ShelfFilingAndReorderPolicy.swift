@@ -291,49 +291,51 @@ nonisolated enum ShelfFilingPolicy {
         var failedIDs: [UUID] = []
 
         for item in items {
-            let canonicalSource = canonicalURL(item.fileURL)
-            guard fileManager.fileExists(atPath: canonicalSource.path) else {
+            // File the selected directory entry, never the target of a symbolic link.
+            let source = item.fileURL.standardizedFileURL
+            var isDirectory: ObjCBool = false
+            guard fileManager.fileExists(atPath: source.path, isDirectory: &isDirectory) else {
                 failedIDs.append(item.id)
                 continue
             }
 
-            if item.isDirectory && isSameOrDescendantDirectory(canonicalDestDir, of: canonicalSource) {
+            if isDirectory.boolValue && isSameOrDescendantDirectory(canonicalDestDir, of: source) {
                 failedIDs.append(item.id)
                 continue
             }
 
             if operation == .move && !item.isTemporaryCopy {
-                let sourceParent = canonicalURL(canonicalSource.deletingLastPathComponent())
+                let sourceParent = canonicalURL(source.deletingLastPathComponent())
                 if sourceParent.path == canonicalDestDir.path {
                     filedIDs.append(item.id)
-                    destinationURLs.append(canonicalSource)
+                    destinationURLs.append(source)
                     continue
                 }
             }
 
             let targetURL = collisionSafeDestinationURL(
-                forSourceName: canonicalSource.lastPathComponent,
+                forSourceName: source.lastPathComponent,
                 isDirectory: item.isDirectory,
                 in: canonicalDestDir,
-                fileExists: { fileManager.fileExists(atPath: $0.path) }
+                fileExists: { (try? fileManager.attributesOfItem(atPath: $0.path)) != nil }
             )
 
             do {
                 switch operation {
                 case .copy:
-                    try fileManager.copyItem(at: canonicalSource, to: targetURL)
+                    try fileManager.copyItem(at: source, to: targetURL)
                 case .move:
                     if item.isTemporaryCopy {
                         // Copy out of staging without moving directly so active clipboard/drag
                         // retention cannot be broken; `ShelfStore` removes & safely cleans up
                         // unretained temporary copies immediately after this returns.
-                        try fileManager.copyItem(at: canonicalSource, to: targetURL)
+                        try fileManager.copyItem(at: source, to: targetURL)
                         guard fileManager.fileExists(atPath: targetURL.path) else {
                             throw CocoaError(.fileWriteUnknown)
                         }
                     } else {
                         try moveUserOwnedItem(
-                            from: canonicalSource,
+                            from: source,
                             to: targetURL,
                             fileManager: fileManager
                         )

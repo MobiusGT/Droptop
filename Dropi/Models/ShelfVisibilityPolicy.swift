@@ -406,18 +406,18 @@ nonisolated enum ShelfEdgeSlideGeometry {
         on display: DisplayDescriptor,
         in allDisplays: [DisplayDescriptor]
     ) -> (frame: CGRect, isSharedEdge: Bool) {
-        let isShared = DisplayGeometry.isSharedEdge(
-            of: display,
-            edge: edge,
-            atY: restingFrame.midY,
-            in: allDisplays
+        // A vertically offset neighbor can overlap only the top or bottom of the shelf.
+        let outerFrame = offEdgeFrame(
+            for: restingFrame, edge: edge, on: display, hasAdjacentDisplayOnEdge: false
         )
+        let isShared = allDisplays.contains { $0.id != display.id && $0.frame.intersects(outerFrame) }
+        guard isShared else { return (outerFrame, false) }
         let frame = offEdgeFrame(
             for: restingFrame,
             edge: edge,
             on: display,
-            hasAdjacentDisplayOnEdge: isShared
+            hasAdjacentDisplayOnEdge: true
         )
-        return (frame, isShared)
+        return (frame, true)
     }
 }

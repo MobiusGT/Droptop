@@ -590,6 +590,37 @@ nonisolated struct AppIntentsPolicyTests {
         #expect(urls.map(\.path) == ["/tmp/a.pdf", "/tmp/b.png"])
     }
 
+    @Test("Ephemeral Shortcuts files survive transfer cleanup and expire with their shelf")
+    @MainActor
+    func ephemeralFileAdoption() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let staging = root.appendingPathComponent("Staging")
+        let store = ShelfStore(shelfNumber: 1, stagingRoot: staging)
+        defer { store.cleanupStagingDirectory(synchronous: true) }
+        let source = root.appendingPathComponent("Input.txt")
+        try Data("shortcut".utf8).write(to: source)
+        var input = IntentFile(fileURL: source)
+        input.removedOnCompletion = true
+        let batch = IntentFileStagingHelper.resolveIncomingFiles([input], stagingRoot: staging)
+        let entry = try #require(batch.entries.first)
+        #expect(entry.isTemporaryCopy)
+        let adopted = PasteboardHandler.adoptStagedFileIfNeeded(
+            entry.url, into: store.stagingDirectory, stagingRoot: staging
+        )
+        #expect(adopted.isTemporaryCopy)
+        let item = ShelfItem.fromFileURL(adopted.url, isTemporaryCopy: adopted.isTemporaryCopy)
+        #expect(store.add(item))
+        batch.cleanupTransferDirectory()
+        #expect(!FileManager.default.fileExists(atPath: entry.url.path))
+        try FileManager.default.removeItem(at: source)
+        #expect(try Data(contentsOf: adopted.url) == Data("shortcut".utf8))
+        store.remove(item)
+        store.purgeUndoHistory(synchronous: true)
+        #expect(!FileManager.default.fileExists(atPath: adopted.url.path))
+        #expect(IntentFileStagingHelper.resolveIncomingFiles([input], stagingRoot: staging).entries.isEmpty)
+    }
+
     @Test("Resolves file-backed and data-backed IntentFiles safely in isolated staging directory")
     func resolvesIntentFilesAndCleansUpTransferDirectory() throws {
         let sandbox = FileManager.default.temporaryDirectory

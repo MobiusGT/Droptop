@@ -268,7 +268,7 @@ final class ShelfRemovalUndoBuffer {
     let maxDepth: Int
     let expirationTTL: TimeInterval
     private(set) var snapshots: [ShelfRemovalSnapshot] = []
-    private let onPurgeTemporaryFiles: ([TombstonedTemporaryFile], Bool) -> Void
+    var onPurgeTemporaryFiles: ([TombstonedTemporaryFile], Bool) -> Void
 
     init(
         maxDepth: Int = ShelfRemovalUndoPolicy.maxItemUndoStackDepth,
@@ -337,7 +337,7 @@ final class ShelfRemovalUndoBuffer {
         }
 
         if !evictedFiles.isEmpty {
-            notifyPurge(evictedFiles, synchronous: synchronousCleanup)
+            onPurgeTemporaryFiles(evictedFiles, synchronousCleanup)
         }
 
         return snapshot
@@ -385,7 +385,7 @@ final class ShelfRemovalUndoBuffer {
         guard expiredCount > 0 else { return 0 }
         snapshots = kept
         if !expiredFiles.isEmpty {
-            notifyPurge(expiredFiles, synchronous: synchronousCleanup)
+            onPurgeTemporaryFiles(expiredFiles, synchronousCleanup)
         }
         return expiredCount
     }
@@ -404,13 +404,6 @@ final class ShelfRemovalUndoBuffer {
         if !filesToPurge.isEmpty {
             onPurgeTemporaryFiles(filesToPurge, synchronousCleanup)
         }
-    }
-
-    private func notifyPurge(_ candidates: [TombstonedTemporaryFile], synchronous: Bool) {
-        let stillReferenced = tombstonedTemporaryFileURLs
-        let filtered = candidates.filter { !stillReferenced.contains($0.fileURL) }
-        guard !filtered.isEmpty else { return }
-        onPurgeTemporaryFiles(filtered, synchronous)
     }
 }
 
@@ -578,7 +571,7 @@ final class ClosedShelvesUndoBuffer {
         }
 
         if !evictedFiles.isEmpty {
-            notifyPurge(evictedFiles, synchronous: synchronousCleanup)
+            onPurgeTemporaryFiles(evictedFiles, synchronousCleanup)
         }
         return snapshot
     }
@@ -614,7 +607,7 @@ final class ClosedShelvesUndoBuffer {
         guard expiredCount > 0 else { return 0 }
         snapshots = kept
         if !expiredFiles.isEmpty {
-            notifyPurge(expiredFiles, synchronous: synchronousCleanup)
+            onPurgeTemporaryFiles(expiredFiles, synchronousCleanup)
         }
         return expiredCount
     }
@@ -626,12 +619,5 @@ final class ClosedShelvesUndoBuffer {
         if !filesToPurge.isEmpty {
             onPurgeTemporaryFiles(filesToPurge, synchronousCleanup)
         }
-    }
-
-    private func notifyPurge(_ candidates: [TombstonedTemporaryFile], synchronous: Bool) {
-        let stillReferenced = tombstonedTemporaryFileURLs
-        let filtered = candidates.filter { !stillReferenced.contains($0.fileURL) }
-        guard !filtered.isEmpty else { return }
-        onPurgeTemporaryFiles(filtered, synchronous)
     }
 }

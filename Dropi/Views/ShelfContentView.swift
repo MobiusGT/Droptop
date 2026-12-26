@@ -214,7 +214,7 @@ struct ShelfContentView: View {
                 rowHover.clearHover()
             }
         }
-        .onAppear {
+        .onAppear { [rowHover, store] in
             dropHighlight.resolveReorderInsertionIndex = { [weak rowHover, weak store] windowPoint in
                 guard let rowHover, let store else { return nil }
                 return rowHover.resolveInsertionIndex(

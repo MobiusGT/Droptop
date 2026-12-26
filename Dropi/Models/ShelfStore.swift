@@ -364,14 +364,19 @@ final class ShelfStore: ObservableObject, Identifiable {
         self.undoBannerDuration = max(0.05, undoBannerDuration)
         self.undoBuffer = ShelfRemovalUndoBuffer(
             maxDepth: undoMaxDepth,
-            expirationTTL: undoExpirationTTL,
-            onPurgeTemporaryFiles: { files, synchronous in
-                Self.unregisterProtectedTombstoneFiles(files)
-                Self.deleteTombstonedTemporaryFiles(files, synchronous: synchronous)
-            }
+            expirationTTL: undoExpirationTTL
         )
         let dir = stagingRoot.appendingPathComponent(id.uuidString, isDirectory: true)
         self.stagingDirectory = dir
+        self.undoBuffer.onPurgeTemporaryFiles = { [weak self] files, synchronous in
+            // Release every snapshot's reference, even if the same file was pasted back.
+            Self.unregisterProtectedTombstoneFiles(files)
+            let liveURLs = Set((self?.items ?? []).compactMap(\.temporaryFileURL).map(Self.canonicalURL))
+            Self.deleteTombstonedTemporaryFiles(
+                files.filter { !liveURLs.contains($0.fileURL) },
+                synchronous: synchronous
+            )
+        }
         try? Self.ensureStagingRootDirectory(at: stagingRoot)
         try? Self.ensurePrivateDirectory(at: dir)
         Self.activeStagingDirectories.insert(Self.canonicalURL(dir))
