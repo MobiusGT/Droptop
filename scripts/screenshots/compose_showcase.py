@@ -494,7 +494,7 @@ def build_shelf_overview(raw_dir: Path, scenes: dict[str, dict], out_path: Path)
         ambient_blur=6.0,
         ambient_alpha=0.30,
     )
-    card, _ = draw_pill_caption(card, "Quick Look · Pin · Stack Drag", x=36, y=32)
+    card, _ = draw_pill_caption(card, "Quick Look · Pin · Hide · Stack Drag", x=36, y=32)
     final = finalize_card_corners_and_rim(card, radius=34, rim_alpha=PALETTE_OVERVIEW.rim_alpha)
     final.save(out_path, format="PNG", optimize=True)
     return final.size
@@ -609,11 +609,13 @@ def build_quick_actions(raw_dir: Path, scenes: dict[str, dict], out_path: Path) 
     meta = scenes["quick-actions"]
     cutout = extract_quick_actions_cutout(raw_dir, meta)
 
-    width, height = 1440, 1120
+    # Center the controls without counting the native menu's asymmetric shadow padding.
+    left, top, right, bottom = cutout.getchannel("A").point(lambda a: 255 if a >= 128 else 0).getbbox()
+    width, height = 1440, 1260
     card = create_studio_card(width, height, PALETTE_QUICK_ACTIONS, wave_phase=1.8)
 
-    dest_x = (width - cutout.width) // 2
-    dest_y = (height - cutout.height) // 2 + 24
+    dest_x = (width - left - right) // 2
+    dest_y = (height - top - bottom) // 2
 
     # Light shadow beneath the shelf/menu union (menu already carries native soft depth)
     card = composite_with_shadow(
@@ -626,7 +628,7 @@ def build_quick_actions(raw_dir: Path, scenes: dict[str, dict], out_path: Path) 
         ambient_blur=8.0,
         ambient_alpha=0.22,
     )
-    card, _ = draw_pill_caption(card, "Quick Actions", x=36, y=32)
+    card, _ = draw_pill_caption(card, "Quick Actions & Filing", x=36, y=32)
     final = finalize_card_corners_and_rim(card, radius=34, rim_alpha=PALETTE_QUICK_ACTIONS.rim_alpha)
     final.save(out_path, format="PNG", optimize=True)
     return final.size
@@ -637,7 +639,7 @@ def build_settings_overview(raw_dir: Path, scenes: dict[str, dict], out_path: Pa
     meta = scenes["settings"]
     settings_img = extract_live_glass_cutout(raw_dir, meta, 0)
 
-    width, height = 1520, 1260
+    width, height = 1520, 1380
     card = create_studio_card(width, height, PALETTE_SETTINGS, wave_phase=2.4)
 
     # Center symmetrically (424px margin on each side, well clear of the top-left pill)
@@ -654,7 +656,7 @@ def build_settings_overview(raw_dir: Path, scenes: dict[str, dict], out_path: Pa
         ambient_blur=10.0,
         ambient_alpha=0.34,
     )
-    card, _ = draw_pill_caption(card, "Edge Triggers & Settings", x=36, y=32)
+    card, _ = draw_pill_caption(card, "Triggers, Blacklist & Settings", x=36, y=32)
     final = finalize_card_corners_and_rim(card, radius=34, rim_alpha=PALETTE_SETTINGS.rim_alpha)
     final.save(out_path, format="PNG", optimize=True)
     return final.size
