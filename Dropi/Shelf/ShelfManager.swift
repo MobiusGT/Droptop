@@ -315,12 +315,22 @@ final class ShelfManager {
                 assignedThemes.append(picked)
                 shelf.store.assignedRandomTheme = picked
                 shelf.panel.appearance = picked.nsAppearance
+                shelf.viewController.syncWindowSurfacePalette(
+                    selectedTheme: theme,
+                    assignedRandomTheme: .some(picked),
+                    animated: true
+                )
             }
         } else {
             let appearance = theme.nsAppearance
             for shelf in shelves {
                 shelf.store.assignedRandomTheme = nil
                 shelf.panel.appearance = appearance
+                shelf.viewController.syncWindowSurfacePalette(
+                    selectedTheme: theme,
+                    assignedRandomTheme: .some(nil),
+                    animated: true
+                )
             }
         }
         settingsWindow?.appearance = theme.nsAppearance
@@ -597,15 +607,15 @@ final class ShelfManager {
         shelf.panel.prepareForShow()
         shelf.panel.setFrame(finalFrame, display: true)
         shelf.panel.alphaValue = 1.0
-        if configuration.forceDarkMode {
+        let resolvedTheme = shelf.store.effectiveTheme(for: AppSettings.shared.shelfTheme)
+        if let explicitAppearance = resolvedTheme.nsAppearance {
+            shelf.panel.appearance = explicitAppearance
+        } else if configuration.forceDarkMode {
             shelf.panel.appearance = NSAppearance(named: .darkAqua)
         }
         shelf.panel.orderFrontRegardless()
-        // Activate and focus non-auto-hidden demo panels so macOS 27 Liquid Glass renders full
-        // active theme and button tints instead of inactive monochrome desaturation during capture.
-        NSApp.activate()
-        if scene?.autoHideTabStyle == nil {
-            shelf.panel.acquireKeyFocusForKeyboard()
+        if scene == .quickActions {
+            NSApp.activate()
         }
         if let scene {
             scheduleDemoSceneCapturePresentation(scene, for: shelf)
@@ -2145,9 +2155,17 @@ final class ShelfManager {
             ? nextAvailableShelfNumber()
             : snapshot.shelfNumber
         let selectedTheme = AppSettings.shared.shelfTheme
-        let effectiveAssignedRandomTheme = selectedTheme.isRandomTheme
-            ? (snapshot.assignedRandomTheme ?? pickRandomThemeIfNeeded(for: selectedTheme))
-            : snapshot.assignedRandomTheme
+        let effectiveAssignedRandomTheme: ShelfTheme?
+        if selectedTheme.isRandomTheme {
+            let eligible = Set(selectedTheme.eligibleRandomThemes(isSystemDarkMode: ShelfTheme.isSystemDarkMode))
+            if let snapshotTheme = snapshot.assignedRandomTheme, eligible.contains(snapshotTheme) {
+                effectiveAssignedRandomTheme = snapshotTheme
+            } else {
+                effectiveAssignedRandomTheme = pickRandomThemeIfNeeded(for: selectedTheme)
+            }
+        } else {
+            effectiveAssignedRandomTheme = nil
+        }
         let effectiveTheme = effectiveAssignedRandomTheme ?? selectedTheme
 
         let store = ShelfStore(

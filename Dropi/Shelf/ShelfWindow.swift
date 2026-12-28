@@ -132,7 +132,9 @@ final class ShelfWindow: NSPanel, QLPreviewPanelDataSource, QLPreviewPanelDelega
         glassView.cornerRadius = Constants.Shelf.cornerRadius
         glassView.style = .regular
         glassView.effectIsInteractive = false
-        glassView.tintColor = self.surfacePalette.nsGlassTintColor
+        // Keep `NSGlassEffectView.tintColor == nil` so macOS 27 Liquid Glass refraction stays
+        // active without desaturating to gray when inactive or double-saturating when key.
+        glassView.tintColor = nil
         self.glassEffectView = glassView
 
         let fallbackView = ShelfReducedTransparencySurfaceView(frame: initialBounds)
@@ -510,27 +512,20 @@ final class ShelfWindow: NSPanel, QLPreviewPanelDataSource, QLPreviewPanelDelega
         syncSurfacePresentationForAccessibility(force: true)
     }
 
-    /// Synchronizes the `NSGlassEffectView` tint and Reduce Transparency opaque surface
-    /// with the shelf's resolved theme palette (including `ColorVariationLevel`).
+    /// Synchronizes the window appearance, untinted `NSGlassEffectView` geometry, and Reduce
+    /// Transparency opaque surface with the shelf's resolved theme palette.
     func applySurfacePalette(_ palette: ResolvedShelfPalette, animated: Bool = false) {
         surfacePalette = palette
+        if appearance?.name != palette.nsAppearance?.name {
+            appearance = palette.nsAppearance
+        }
         reducedTransparencySurfaceView.updatePalette(palette)
         glassEffectView.cornerRadius = Constants.Shelf.cornerRadius
         glassEffectView.style = .regular
-
-        guard !isUsingReducedTransparencyFallback else {
-            glassEffectView.tintColor = palette.nsGlassTintColor
-            return
-        }
-
-        if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.22
-                ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                glassEffectView.animator().tintColor = palette.nsGlassTintColor
-            }
-        } else {
-            glassEffectView.tintColor = palette.nsGlassTintColor
+        // Always keep `NSGlassEffectView` untinted; `ShelfContentView` renders the explicit
+        // theme wash & specular rim over it for 100% inactive/active color parity.
+        if glassEffectView.tintColor != nil {
+            glassEffectView.tintColor = nil
         }
     }
 
@@ -566,7 +561,7 @@ final class ShelfWindow: NSPanel, QLPreviewPanelDataSource, QLPreviewPanelDelega
             glassEffectView.isHidden = false
             glassEffectView.cornerRadius = Constants.Shelf.cornerRadius
             glassEffectView.style = .regular
-            glassEffectView.tintColor = surfacePalette.nsGlassTintColor
+            glassEffectView.tintColor = nil
 
             if glassEffectView.contentView !== hostedContentContainer {
                 hostedContentContainer.removeFromSuperview()

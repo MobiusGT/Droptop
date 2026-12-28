@@ -2,6 +2,7 @@ import AppKit
 import Carbon.HIToolbox
 import CoreGraphics
 import Foundation
+import SwiftUI
 import Testing
 @testable import Droptop
 
@@ -644,5 +645,182 @@ nonisolated struct DemoModeSeedTests {
                 #expect(item.fileURL == nil)
             }
         }
+    }
+}
+
+// MARK: - Shelf Theme Resolution, Saturation & Appearance Mapping
+
+@Suite("Shelf Theme Resolution and Appearance Mapping")
+@MainActor
+struct ShelfThemeResolutionTests {
+    private func srgbHSB(_ color: NSColor) -> (hue: CGFloat, saturation: CGFloat, brightness: CGFloat, alpha: CGFloat)? {
+        guard let srgb = color.usingColorSpace(.sRGB) else { return nil }
+        var h: CGFloat = 0
+        var s: CGFloat = 0
+        var b: CGFloat = 0
+        var a: CGFloat = 0
+        srgb.getHue(&h, saturation: &s, brightness: &b, alpha: &a)
+        return (h, s, b, a)
+    }
+
+    @Test("All 50 explicit Dark themes resolve .darkAqua appearance, untinted NSGlassEffectView, and rich surface/accent palettes")
+    func explicitDarkThemesResolveDarkAquaAndRichPalettes() throws {
+        #expect(ShelfTheme.darkThemes.count == 50)
+
+        for theme in ShelfTheme.darkThemes {
+            let palette = theme.palette(variation: .identity, level: .off)
+
+            #expect(!theme.isLightTheme)
+            #expect(theme.preferredColorScheme == .dark)
+            #expect(theme.nsAppearance?.name == .darkAqua)
+            #expect(!palette.isSystemGlass)
+            #expect(!palette.isLightTheme)
+            #expect(palette.preferredColorScheme == .dark)
+            #expect(palette.nsAppearance?.name == .darkAqua)
+            // Keep NSGlassEffectView untinted so macOS 27 never desaturates inactive panels.
+            #expect(palette.nsGlassTintColor == nil)
+
+            let surfaceTint = try #require(palette.nsSurfaceTintColor)
+            let surfaceHSB = try #require(srgbHSB(surfaceTint))
+            #expect(surfaceHSB.alpha >= 0.70)
+            #expect(surfaceHSB.brightness <= 0.40)
+
+            let accentHSB = try #require(srgbHSB(palette.nsAccentColor))
+            #expect(accentHSB.alpha >= 0.99)
+            if theme.colorFamily != .neutral {
+                #expect(surfaceHSB.saturation > 0.10)
+                #expect(accentHSB.saturation > 0.35)
+            }
+        }
+    }
+
+    @Test("All 50 explicit Light themes resolve .aqua appearance, untinted NSGlassEffectView, and luminous pastel palettes")
+    func explicitLightThemesResolveAquaAndLuminousPalettes() throws {
+        #expect(ShelfTheme.lightThemes.count == 50)
+
+        for theme in ShelfTheme.lightThemes {
+            let palette = theme.palette(variation: .identity, level: .off)
+
+            #expect(theme.isLightTheme)
+            #expect(theme.preferredColorScheme == .light)
+            #expect(theme.nsAppearance?.name == .aqua)
+            #expect(!palette.isSystemGlass)
+            #expect(palette.isLightTheme)
+            #expect(palette.preferredColorScheme == .light)
+            #expect(palette.nsAppearance?.name == .aqua)
+            #expect(palette.nsGlassTintColor == nil)
+
+            let surfaceTint = try #require(palette.nsSurfaceTintColor)
+            let surfaceHSB = try #require(srgbHSB(surfaceTint))
+            #expect(surfaceHSB.alpha >= 0.78)
+            #expect(surfaceHSB.brightness >= 0.88)
+
+            let accentHSB = try #require(srgbHSB(palette.nsAccentColor))
+            #expect(accentHSB.alpha >= 0.99)
+            if theme.colorFamily != .neutral {
+                #expect(surfaceHSB.saturation > 0.03)
+                #expect(accentHSB.saturation > 0.35)
+            }
+        }
+    }
+
+    @Test(
+        "Random Dark and Random Light fallback concrete themes never collapse to monochrome System Glass",
+        arguments: [true, false]
+    )
+    func randomDarkAndLightFallbacksStayThemed(_ isSystemDarkMode: Bool) throws {
+        let darkFallback = ShelfTheme.randomDark.fallbackConcreteTheme(isSystemDarkMode: isSystemDarkMode)
+        let darkPalette = darkFallback.palette()
+        #expect(darkFallback != .systemGlass)
+        #expect(!darkFallback.isRandomTheme)
+        #expect(!darkFallback.isLightTheme)
+        #expect(darkPalette.nsAppearance?.name == .darkAqua)
+        #expect(try #require(darkPalette.nsSurfaceTintColor).alphaComponent >= 0.70)
+
+        let lightFallback = ShelfTheme.randomLight.fallbackConcreteTheme(isSystemDarkMode: isSystemDarkMode)
+        let lightPalette = lightFallback.palette()
+        #expect(lightFallback != .systemGlass)
+        #expect(!lightFallback.isRandomTheme)
+        #expect(lightFallback.isLightTheme)
+        #expect(lightPalette.nsAppearance?.name == .aqua)
+        #expect(try #require(lightPalette.nsSurfaceTintColor).alphaComponent >= 0.78)
+    }
+
+    @Test("Random Dark and Random Light assign distinct themed shelves with matching appearances across concurrent shelves")
+    func randomDarkAndLightAssignDistinctThemedShelves() throws {
+        let darkPicker = ShelfThemeRandomPicker()
+        var darkAssigned: [ShelfTheme] = []
+        for _ in 0..<8 {
+            let picked = darkPicker.pickTheme(
+                for: .randomDark,
+                activeThemes: darkAssigned,
+                isSystemDarkMode: false
+            )
+            #expect(!picked.isRandomTheme)
+            #expect(picked != .systemGlass)
+            #expect(!picked.isLightTheme)
+            let palette = picked.palette()
+            #expect(palette.nsAppearance?.name == .darkAqua)
+            #expect(palette.nsGlassTintColor == nil)
+            #expect(try #require(palette.nsSurfaceTintColor).alphaComponent >= 0.70)
+            darkAssigned.append(picked)
+        }
+        #expect(Set(darkAssigned).count == 8)
+        #expect(Set(darkAssigned.map(\.colorFamily)).count == 8)
+
+        let lightPicker = ShelfThemeRandomPicker()
+        var lightAssigned: [ShelfTheme] = []
+        for _ in 0..<8 {
+            let picked = lightPicker.pickTheme(
+                for: .randomLight,
+                activeThemes: lightAssigned,
+                isSystemDarkMode: true
+            )
+            #expect(!picked.isRandomTheme)
+            #expect(picked != .systemGlass)
+            #expect(picked.isLightTheme)
+            let palette = picked.palette()
+            #expect(palette.nsAppearance?.name == .aqua)
+            #expect(palette.nsGlassTintColor == nil)
+            #expect(try #require(palette.nsSurfaceTintColor).alphaComponent >= 0.78)
+            lightAssigned.append(picked)
+        }
+        #expect(Set(lightAssigned).count == 8)
+        #expect(Set(lightAssigned.map(\.colorFamily)).count == 8)
+    }
+
+    @Test("Color variation levels preserve explicit surface tints and keep NSGlassEffectView untinted across Dark, Light, and System Glass")
+    func colorVariationPreservesAppearanceAndInactiveInvariantSurfaceTints() throws {
+        let representativeThemes: [(ShelfTheme, NSAppearance.Name?)] = [
+            (.emeraldNight, .darkAqua),
+            (.cobaltSteel, .darkAqua),
+            (.amberGlow, .darkAqua),
+            (.crimsonVelvet, .darkAqua),
+            (.skyGlass, .aqua),
+            (.mintCream, .aqua),
+            (.rosePetal, .aqua),
+            (.lavenderCream, .aqua)
+        ]
+
+        let sampleVariation = ShelfColorVariation.paletteVariants[0]
+        for (theme, expectedAppearance) in representativeThemes {
+            for level in ColorVariationLevel.allCases {
+                let palette = theme.palette(variation: sampleVariation, level: level)
+                #expect(palette.nsAppearance?.name == expectedAppearance)
+                #expect(palette.nsGlassTintColor == nil)
+                #expect(palette.nsSurfaceTintColor != nil)
+            }
+        }
+
+        let untintedGlass = ShelfTheme.systemGlass.palette(variation: .identity, level: .off)
+        #expect(untintedGlass.isSystemGlass)
+        #expect(untintedGlass.nsAppearance == nil)
+        #expect(untintedGlass.nsGlassTintColor == nil)
+        #expect(untintedGlass.nsSurfaceTintColor == nil)
+
+        let variedGlass = ShelfTheme.systemGlass.palette(variation: sampleVariation, level: .high)
+        #expect(variedGlass.isSystemGlass)
+        #expect(variedGlass.nsGlassTintColor == nil)
+        #expect(try #require(variedGlass.nsSurfaceTintColor).alphaComponent > 0.20)
     }
 }

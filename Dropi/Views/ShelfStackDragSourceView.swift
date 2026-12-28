@@ -22,6 +22,7 @@ struct ShelfInteractiveDragSource: NSViewRepresentable {
     var onCopySelection: (() -> Void)?
     var onClearShelf: (() -> Void)?
     var onHoverChanged: ((Bool, NSRect, NSRect) -> Void)?
+    var onPressChanged: ((Bool) -> Void)? = nil
 
     func makeNSView(context: Context) -> ShelfInteractiveDragSourceNSView {
         ShelfInteractiveDragSourceNSView()
@@ -44,6 +45,7 @@ struct ShelfInteractiveDragSource: NSViewRepresentable {
         nsView.onCopySelection = onCopySelection
         nsView.onClearShelf = onClearShelf
         nsView.onHoverChanged = onHoverChanged
+        nsView.onPressChanged = onPressChanged
     }
 }
 
@@ -68,6 +70,7 @@ final class ShelfInteractiveDragSourceNSView: NSView, NSDraggingSource {
     var onCopySelection: (() -> Void)?
     var onClearShelf: (() -> Void)?
     var onHoverChanged: ((Bool, NSRect, NSRect) -> Void)?
+    var onPressChanged: ((Bool) -> Void)?
 
     private var mouseDownLocation: NSPoint?
     private var mouseDownEvent: NSEvent?
@@ -77,6 +80,7 @@ final class ShelfInteractiveDragSourceNSView: NSView, NSDraggingSource {
     private var lastObservedOptionPressed: Bool = false
     private var trackingAreaRef: NSTrackingArea?
     private var isPointerInside: Bool = false
+    private var isPressed: Bool = false
     private let dragThreshold: CGFloat = 4.0
 
     /// Returns the default outside-application `NSDragOperation` mask for staged temporary copies
@@ -121,12 +125,26 @@ final class ShelfInteractiveDragSourceNSView: NSView, NSDraggingSource {
         return screenRect.contains(NSEvent.mouseLocation)
     }
 
+    private func setPressed(_ pressed: Bool) {
+        guard isPressed != pressed else { return }
+        isPressed = pressed
+        onPressChanged?(pressed)
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window == nil && isPointerInside {
-            isPointerInside = false
-            DispatchQueue.main.async { [weak self] in
-                self?.onHoverChanged?(false, .zero, .zero)
+        if window == nil {
+            if isPressed {
+                isPressed = false
+                DispatchQueue.main.async { [weak self] in
+                    self?.onPressChanged?(false)
+                }
+            }
+            if isPointerInside {
+                isPointerInside = false
+                DispatchQueue.main.async { [weak self] in
+                    self?.onHoverChanged?(false, .zero, .zero)
+                }
             }
         }
     }
@@ -236,6 +254,7 @@ final class ShelfInteractiveDragSourceNSView: NSView, NSDraggingSource {
         draggedContainsTemporaryCopy = false
         startedWithOptionCopy = false
         lastObservedOptionPressed = false
+        setPressed(false)
 
         let droppedOnSameShelf = completedInShelfReorder || (window?.frame.contains(screenPoint) ?? false)
         let shouldRemove = ShelfDragOperationResolver.shouldRemoveDraggedItemsFromShelf(
@@ -260,6 +279,7 @@ final class ShelfInteractiveDragSourceNSView: NSView, NSDraggingSource {
         FilenameTooltipController.shared.hide()
         mouseDownLocation = event.locationInWindow
         mouseDownEvent = event
+        setPressed(true)
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -311,6 +331,7 @@ final class ShelfInteractiveDragSourceNSView: NSView, NSDraggingSource {
     }
 
     override func mouseUp(with event: NSEvent) {
+        setPressed(false)
         guard mouseDownLocation != nil else { return }
         mouseDownLocation = nil
         mouseDownEvent = nil

@@ -33,7 +33,6 @@ struct ShelfContentView: View {
     @ObservedObject var dropHighlight: ShelfDropHighlightState
     @ObservedObject private var settings = AppSettings.shared
     @StateObject private var rowHover = ShelfRowHoverCoordinator()
-    @Namespace private var shelfGlassNamespace
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -52,7 +51,11 @@ struct ShelfContentView: View {
     }
 
     private var activeTheme: ShelfTheme {
-        store.effectiveTheme(for: settings.shelfTheme)
+        if settings.shelfTheme.isRandomTheme {
+            return store.assignedRandomTheme
+                ?? settings.shelfTheme.fallbackConcreteTheme(isSystemDarkMode: ShelfTheme.isSystemDarkMode)
+        }
+        return store.effectiveTheme(for: settings.shelfTheme)
     }
 
     private var effectiveColorVariation: ShelfColorVariation {
@@ -78,80 +81,107 @@ struct ShelfContentView: View {
         dropHighlight.dockedEdge == .left ? .trailing : .leading
     }
 
-    private var glassTransition: GlassEffectTransition {
-        reduceMotion ? .materialize : .matchedGeometry
-    }
-
     var body: some View {
         let palette = resolvedPalette
+        let panelShape = RoundedRectangle(cornerRadius: Constants.Shelf.cornerRadius, style: .continuous)
         GeometryReader { geo in
-            GlassEffectContainer(spacing: 16) {
-                ZStack {
-                    // Layer 1: Full shelf content lives inside a zero-min-width overlay so SwiftUI
-                    // NEVER enforces a 282pt minimum width on NSWindow during Auto Hide (preventing
-                    // any overflow onto adjacent Virtual Desktops), while staying anchored at fixed
-                    // full width so growing out from the edge strip blooms smoothly with zero reflow.
-                    // Conditional insertion/removal keeps glass controls at full opacity (no ancestor
-                    // opacity collapse) and allows native Liquid Glass morphing transitions.
-                    Color.clear
-                        .frame(width: geo.size.width, height: geo.size.height)
-                        .overlay(alignment: contentAlignment) {
-                            if !isAutoHidden {
-                                fullShelfContent(palette: palette)
-                                    .frame(width: Constants.Shelf.width, height: geo.size.height)
-                                    .transition(
-                                        reduceMotion
-                                            ? .opacity
-                                            : .scale(scale: 0.96, anchor: growthAnchor)
-                                    )
-                            }
+            ZStack {
+                // Layer 1: Full shelf content lives inside a zero-min-width overlay so SwiftUI
+                // NEVER enforces a 282pt minimum width on NSWindow during Auto Hide (preventing
+                // any overflow onto adjacent Virtual Desktops), while staying anchored at fixed
+                // full width so growing out from the edge strip blooms smoothly with zero reflow.
+                Color.clear
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .overlay(alignment: contentAlignment) {
+                        if !isAutoHidden {
+                            fullShelfContent(palette: palette)
+                                .frame(width: Constants.Shelf.width, height: geo.size.height)
+                                .transition(
+                                    reduceMotion
+                                        ? .opacity
+                                        : .scale(scale: 0.96, anchor: growthAnchor)
+                                )
                         }
-                        .clipped()
-
-                    // Layer 2: Auto-Hide edge tab fills the exact live collapsed window bounds
-                    // (26pt for Handle Bar, 54pt for Icons / Shelf Number) and shares
-                    // `shelfGlassNamespace` for smooth glass morphing into/out of the shelf chrome.
-                    if isAutoHidden {
-                        AutoHideTabView(
-                            store: store,
-                            style: settings.autoHideTabStyle,
-                            palette: palette,
-                            glassNamespace: shelfGlassNamespace,
-                            onRequestExpand: {
-                                ShelfManager.shared?.revealShelfFromAutoHide(id: store.id)
-                            }
-                        )
-                        .frame(width: geo.size.width, height: geo.size.height)
-                        .allowsHitTesting(false)
-                        .transition(
-                            reduceMotion
-                                ? .opacity
-                                : .scale(scale: 0.94, anchor: growthAnchor)
-                        )
                     }
+                    .clipped()
+
+                // Layer 2: Auto-Hide edge tab fills the exact live collapsed window bounds
+                // (26pt for Handle Bar, 54pt for Icons / Shelf Number).
+                if isAutoHidden {
+                    AutoHideTabView(
+                        store: store,
+                        style: settings.autoHideTabStyle,
+                        palette: palette,
+                        onRequestExpand: {
+                            ShelfManager.shared?.revealShelfFromAutoHide(id: store.id)
+                        }
+                    )
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .allowsHitTesting(false)
+                    .transition(
+                        reduceMotion
+                            ? .opacity
+                            : .scale(scale: 0.94, anchor: growthAnchor)
+                    )
                 }
-                .frame(width: geo.size.width, height: geo.size.height)
             }
+            .frame(width: geo.size.width, height: geo.size.height)
         }
         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
         .background {
-            // The outer `NSGlassEffectView` (or opaque Reduce Transparency backing) in `ShelfWindow`
-            // owns the panel's Liquid Glass material and native rim. Keep SwiftUI's root transparent,
-            // adding only subtle accent elevation feedback while a drag hovers over the shelf.
-            RoundedRectangle(cornerRadius: Constants.Shelf.cornerRadius, style: .continuous)
-                .fill(
-                    palette.accentColor.opacity(
-                        dropHighlight.isDropTargeted ? (palette.isLightTheme ? 0.08 : 0.12) : 0.0
+            // The outer untinted `NSGlassEffectView` in `ShelfWindow` provides genuine macOS 27
+            // Liquid Glass refraction. Layering the explicit theme wash & top specular sheen here
+            // keeps Dark and Light theme colors 100% consistent in both inactive and active states
+            // with zero monochrome desaturation or active-focus double-saturation.
+            ZStack {
+                if !reduceTransparency {
+                    panelShape
+                        .fill(
+                            LinearGradient(
+                                colors: [palette.surfaceTopWash, palette.surfaceBottomWash],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+
+                    panelShape
+                        .fill(
+                            LinearGradient(
+                                stops: [
+                                    .init(color: palette.surfaceSpecularTop, location: 0.0),
+                                    .init(color: .clear, location: 0.34)
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                }
+
+                panelShape
+                    .fill(
+                        palette.accentColor.opacity(
+                            dropHighlight.isDropTargeted ? (palette.isLightTheme ? 0.10 : 0.14) : 0.0
+                        )
                     )
-                )
+            }
         }
         .overlay {
-            RoundedRectangle(cornerRadius: Constants.Shelf.cornerRadius, style: .continuous)
-                .strokeBorder(
-                    dropHighlight.isDropTargeted ? palette.accentColor.opacity(0.95) : .clear,
-                    lineWidth: 2.5
-                )
-                .allowsHitTesting(false)
+            if dropHighlight.isDropTargeted {
+                panelShape
+                    .strokeBorder(palette.accentColor.opacity(0.95), lineWidth: 2.5)
+                    .allowsHitTesting(false)
+            } else if !reduceTransparency {
+                panelShape
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [palette.surfaceRimTop, palette.surfaceRimBottom],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 1.0
+                    )
+                    .allowsHitTesting(false)
+            }
         }
         .preferredColorScheme(palette.preferredColorScheme)
         .animation(ShelfMotion.interactive(reduceMotion: reduceMotion), value: dropHighlight.isDropTargeted)
@@ -265,28 +295,14 @@ struct ShelfContentView: View {
                                 .foregroundStyle(palette.primaryTextColor)
                                 .padding(.horizontal, 11)
                                 .padding(.vertical, 4.5)
-                                .background {
-                                    Capsule()
-                                        .fill(reduceTransparency ? palette.controlFill : .clear)
-                                }
-                                .overlay {
-                                    Capsule()
-                                        .strokeBorder(
-                                            reduceTransparency ? palette.borderColor : .clear,
-                                            lineWidth: 0.75
-                                        )
-                                }
-                                .glassEffect(
-                                    reduceTransparency
-                                        ? .identity
-                                        : .regular.tint(palette.controlGlassTint).interactive(),
-                                    in: .capsule
-                                )
-                                .glassEffectID("pasteButton", in: shelfGlassNamespace)
-                                .glassEffectTransition(glassTransition)
-                                .contentShape(Capsule())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(
+                            ShelfChromeButtonStyle(
+                                shape: Capsule(),
+                                palette: palette,
+                                variant: .neutral
+                            )
+                        )
                         .accessibilityLabel("Paste from clipboard")
                         .accessibilityHint("Adds clipboard contents to this shelf.")
                         .help("Paste clipboard items into this shelf")
@@ -332,28 +348,14 @@ struct ShelfContentView: View {
                     .foregroundStyle(palette.accentForegroundColor)
                     .padding(.horizontal, 9)
                     .padding(.vertical, 3)
-                    .background {
-                        Capsule()
-                            .fill(reduceTransparency ? palette.accentColor : .clear)
-                    }
-                    .overlay {
-                        Capsule()
-                            .strokeBorder(
-                                reduceTransparency ? palette.accentColor : .clear,
-                                lineWidth: 0.75
-                            )
-                    }
-                    .glassEffect(
-                        reduceTransparency
-                            ? .identity
-                            : .regular.tint(palette.prominentGlassTint).interactive(),
-                        in: .capsule
-                    )
-                    .glassEffectID("undoBannerAction", in: shelfGlassNamespace)
-                    .glassEffectTransition(glassTransition)
-                    .contentShape(Capsule())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(
+                ShelfChromeButtonStyle(
+                    shape: Capsule(),
+                    palette: palette,
+                    variant: .prominent
+                )
+            )
             .accessibilityLabel("Undo \(banner.message)")
             .accessibilityHint("Restores the recently removed items to this shelf.")
             .help("Undo removal (⌘Z)")
@@ -402,29 +404,15 @@ struct ShelfContentView: View {
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(palette.primaryTextColor)
                     .frame(width: 24, height: 24)
-                    .background {
-                        Circle()
-                            .fill(reduceTransparency ? palette.controlFill : .clear)
-                    }
-                    .overlay {
-                        Circle()
-                            .strokeBorder(
-                                reduceTransparency ? palette.borderColor : .clear,
-                                lineWidth: 0.75
-                            )
-                    }
-                    .glassEffect(
-                        reduceTransparency
-                            ? .identity
-                            : .regular.tint(palette.controlGlassTint).interactive(),
-                        in: .circle
-                    )
-                    .glassEffectID("closeButton", in: shelfGlassNamespace)
-                    .glassEffectTransition(glassTransition)
-                    .contentShape(Circle())
                     .accessibilityHidden(true)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(
+                ShelfChromeButtonStyle(
+                    shape: Circle(),
+                    palette: palette,
+                    variant: .neutral
+                )
+            )
             .accessibilityLabel("Close shelf")
             .accessibilityHint("Closes this shelf and clears its contents.")
             .help("Close this shelf")
@@ -453,24 +441,18 @@ struct ShelfContentView: View {
                         .padding(.vertical, 3)
                         .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
                         .background {
-                            fieldShape.fill(reduceTransparency ? palette.controlFill : .clear)
+                            fieldShape.fill(
+                                reduceTransparency ? palette.controlFill : palette.controlSurfaceFill
+                            )
                         }
                         .overlay {
                             fieldShape
                                 .strokeBorder(
-                                    palette.accentColor.opacity(reduceTransparency ? 0.85 : 0.72),
+                                    palette.accentColor.opacity(reduceTransparency ? 0.85 : 0.78),
                                     lineWidth: 1.0
                                 )
                                 .allowsHitTesting(false)
                         }
-                        .glassEffect(
-                            reduceTransparency
-                                ? .identity
-                                : .regular.tint(palette.controlGlassTint),
-                            in: fieldShape
-                        )
-                        .glassEffectID("shelfTitleField", in: shelfGlassNamespace)
-                        .glassEffectTransition(glassTransition)
                         .accessibilityLabel("Shelf name")
                         .accessibilityHint("Type a name for this shelf, press Return to save, or Escape to cancel.")
                 } else {
@@ -490,23 +472,26 @@ struct ShelfContentView: View {
                                 .padding(.vertical, 2)
                                 .background {
                                     Capsule()
-                                        .fill(reduceTransparency ? palette.controlFill : .clear)
+                                        .fill(
+                                            reduceTransparency
+                                                ? palette.controlFill
+                                                : palette.controlSurfaceFill
+                                        )
                                 }
                                 .overlay {
                                     Capsule()
                                         .strokeBorder(
-                                            reduceTransparency ? palette.borderColor : .clear,
-                                            lineWidth: 0.75
+                                            LinearGradient(
+                                                colors: reduceTransparency
+                                                    ? [palette.borderColor, palette.borderColor]
+                                                    : [palette.controlRimTop, palette.controlRimBottom],
+                                                startPoint: .top,
+                                                endPoint: .bottom
+                                            ),
+                                            lineWidth: 0.85
                                         )
+                                        .allowsHitTesting(false)
                                 }
-                                .glassEffect(
-                                    reduceTransparency
-                                        ? .identity
-                                        : .regular.tint(palette.controlGlassTint),
-                                    in: .capsule
-                                )
-                                .glassEffectID("itemCount", in: shelfGlassNamespace)
-                                .glassEffectTransition(glassTransition)
                                 .lineLimit(1)
                                 .fixedSize(horizontal: true, vertical: false)
                         }
@@ -553,29 +538,15 @@ struct ShelfContentView: View {
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(palette.primaryTextColor)
                     .frame(width: 24, height: 24)
-                    .background {
-                        Circle()
-                            .fill(reduceTransparency ? palette.controlFill : .clear)
-                    }
-                    .overlay {
-                        Circle()
-                            .strokeBorder(
-                                reduceTransparency ? palette.borderColor : .clear,
-                                lineWidth: 0.75
-                            )
-                    }
-                    .glassEffect(
-                        reduceTransparency
-                            ? .identity
-                            : .regular.tint(palette.controlGlassTint).interactive(),
-                        in: .circle
-                    )
-                    .glassEffectID("hideButton", in: shelfGlassNamespace)
-                    .glassEffectTransition(glassTransition)
-                    .contentShape(Circle())
                     .accessibilityHidden(true)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(
+                ShelfChromeButtonStyle(
+                    shape: Circle(),
+                    palette: palette,
+                    variant: .neutral
+                )
+            )
             .accessibilityLabel("Hide shelf")
             .accessibilityHint("Hides this shelf from view without removing its items.")
             .help("Hide Shelf")
@@ -583,43 +554,20 @@ struct ShelfContentView: View {
             Button {
                 store.togglePinned()
             } label: {
-                // Keep `.rotationEffect` strictly on the inner glyph — never on the glass view itself.
                 Image(systemName: store.isPinned ? "pin.fill" : "pin")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(store.isPinned ? palette.accentForegroundColor : palette.primaryTextColor)
                     .rotationEffect(.degrees(store.isPinned ? 0 : 45))
                     .frame(width: 24, height: 24)
-                    .background {
-                        Circle()
-                            .fill(
-                                reduceTransparency
-                                    ? (store.isPinned ? palette.accentColor : palette.controlFill)
-                                    : .clear
-                            )
-                    }
-                    .overlay {
-                        Circle()
-                            .strokeBorder(
-                                reduceTransparency
-                                    ? (store.isPinned ? palette.accentColor : palette.borderColor)
-                                    : .clear,
-                                lineWidth: 0.75
-                            )
-                    }
-                    .glassEffect(
-                        reduceTransparency
-                            ? .identity
-                            : .regular
-                                .tint(store.isPinned ? palette.prominentGlassTint : palette.controlGlassTint)
-                                .interactive(),
-                        in: .circle
-                    )
-                    .glassEffectID("pinToggle", in: shelfGlassNamespace)
-                    .glassEffectTransition(glassTransition)
-                    .contentShape(Circle())
                     .accessibilityHidden(true)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(
+                ShelfChromeButtonStyle(
+                    shape: Circle(),
+                    palette: palette,
+                    variant: store.isPinned ? .prominent : .neutral
+                )
+            )
             .animation(ShelfMotion.chrome(reduceMotion: reduceMotion), value: store.isPinned)
             .accessibilityLabel(store.isPinned ? "Unpin shelf" : "Pin shelf")
             .accessibilityValue(store.isPinned ? "Pinned" : "Unpinned")
@@ -657,30 +605,14 @@ struct ShelfContentView: View {
                 .foregroundStyle(store.isAllSelected ? palette.accentColor : palette.primaryTextColor)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 3.5)
-                .background {
-                    Capsule()
-                        .fill(reduceTransparency ? palette.controlFill : .clear)
-                }
-                .overlay {
-                    Capsule()
-                        .strokeBorder(
-                            reduceTransparency ? palette.borderColor : .clear,
-                            lineWidth: 0.75
-                        )
-                }
-                .glassEffect(
-                    reduceTransparency
-                        ? .identity
-                        : .regular
-                            .tint(store.isAllSelected ? palette.accentColor.opacity(0.22) : palette.controlGlassTint)
-                            .interactive(),
-                    in: .capsule
-                )
-                .glassEffectID("selectAllPill", in: shelfGlassNamespace)
-                .glassEffectTransition(glassTransition)
-                .contentShape(Capsule())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(
+                ShelfChromeButtonStyle(
+                    shape: Capsule(),
+                    palette: palette,
+                    variant: store.isAllSelected ? .selected : .neutral
+                )
+            )
             .accessibilityLabel(store.isAllSelected ? "Deselect all items" : "Select all items")
             .accessibilityValue(
                 store.selectedIDs.isEmpty
@@ -717,29 +649,15 @@ struct ShelfContentView: View {
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(palette.primaryTextColor)
                         .frame(width: 24, height: 24)
-                        .background {
-                            Circle()
-                                .fill(reduceTransparency ? palette.controlFill : .clear)
-                        }
-                        .overlay {
-                            Circle()
-                                .strokeBorder(
-                                    reduceTransparency ? palette.borderColor : .clear,
-                                    lineWidth: 0.75
-                                )
-                        }
-                        .glassEffect(
-                            reduceTransparency
-                                ? .identity
-                                : .regular.tint(palette.controlGlassTint).interactive(),
-                            in: .circle
-                        )
-                        .glassEffectID("copyButton", in: shelfGlassNamespace)
-                        .glassEffectTransition(glassTransition)
-                        .contentShape(Circle())
                         .accessibilityHidden(true)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(
+                    ShelfChromeButtonStyle(
+                        shape: Circle(),
+                        palette: palette,
+                        variant: .neutral
+                    )
+                )
                 .accessibilityLabel(store.selectedIDs.isEmpty ? "Copy all items" : "Copy selected items")
                 .accessibilityHint(
                     store.selectedIDs.isEmpty
@@ -902,7 +820,6 @@ struct ShelfContentView: View {
                 title: primaryTitle,
                 symbol: primarySymbol,
                 isProminent: true,
-                glassID: "primaryDragPill",
                 helpText: primaryHelp,
                 accessibilityLabel: primaryAccessibilityLabel,
                 resolveItems: { store.hasPartialSelection ? store.selectedItems : store.items }
@@ -914,7 +831,6 @@ struct ShelfContentView: View {
                     title: "All (\(count))",
                     symbol: "square.stack.3d.up.fill",
                     isProminent: false,
-                    glassID: "secondaryDragPill",
                     helpText: "Drag all \(count) items as a stack · Hold ⌥ Option to copy",
                     accessibilityLabel: ShelfAccessibilityFormatter.dragPillLabel(
                         itemCount: count,
@@ -935,7 +851,6 @@ struct ShelfContentView: View {
         title: String,
         symbol: String,
         isProminent: Bool,
-        glassID: String,
         helpText: String,
         accessibilityLabel: String,
         resolveItems: @escaping () -> [ShelfItem]
@@ -946,13 +861,144 @@ struct ShelfContentView: View {
             title: title,
             symbol: symbol,
             isProminent: isProminent,
-            glassID: glassID,
-            glassNamespace: shelfGlassNamespace,
             helpText: helpText,
             accessibilityLabel: accessibilityLabel,
             accessibilityHint: ShelfAccessibilityFormatter.dragPillHint,
             resolveItems: resolveItems
         )
+    }
+}
+
+private enum ShelfChromeVariant {
+    case neutral
+    case selected
+    case prominent
+}
+
+private struct ShelfChromeButtonStyle<S: InsettableShape>: ButtonStyle {
+    let shape: S
+    let palette: ResolvedShelfPalette
+    let variant: ShelfChromeVariant
+
+    func makeBody(configuration: Configuration) -> some View {
+        ShelfChromeButtonBody(
+            configuration: configuration,
+            shape: shape,
+            palette: palette,
+            variant: variant
+        )
+    }
+}
+
+private struct ShelfChromeButtonBody<S: InsettableShape>: View {
+    let configuration: ButtonStyle.Configuration
+    let shape: S
+    let palette: ResolvedShelfPalette
+    let variant: ShelfChromeVariant
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @State private var isHovered = false
+
+    var body: some View {
+        let isPressed = configuration.isPressed
+        configuration.label
+            .background {
+                ZStack {
+                    switch variant {
+                    case .prominent:
+                        shape.fill(
+                            LinearGradient(
+                                colors: reduceTransparency
+                                    ? [palette.accentColor, palette.accentColor]
+                                    : [palette.prominentPillTop, palette.prominentPillBottom],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                        if !reduceTransparency {
+                            shape.fill(
+                                LinearGradient(
+                                    stops: [
+                                        .init(
+                                            color: Color.white.opacity(palette.isLightTheme ? 0.20 : 0.14),
+                                            location: 0.0
+                                        ),
+                                        .init(color: .clear, location: 0.48)
+                                    ],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                            )
+                        }
+                    case .selected:
+                        shape.fill(
+                            palette.accentColor.opacity(
+                                reduceTransparency
+                                    ? 0.26
+                                    : (palette.isLightTheme ? 0.16 : 0.22)
+                            )
+                        )
+                    case .neutral:
+                        shape.fill(
+                            reduceTransparency
+                                ? (isHovered ? palette.rowHoverFill : palette.controlFill)
+                                : (isHovered ? palette.controlSurfaceHoverFill : palette.controlSurfaceFill)
+                        )
+                    }
+
+                    if isPressed {
+                        shape.fill(Color.black.opacity(palette.isLightTheme ? 0.10 : 0.16))
+                    } else if isHovered && variant == .prominent {
+                        shape.fill(Color.white.opacity(0.10))
+                    }
+                }
+            }
+            .overlay {
+                shape
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: borderGradientColors,
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: isHovered ? 1.0 : 0.85
+                    )
+                    .allowsHitTesting(false)
+            }
+            .shadow(
+                color: variant == .prominent ? palette.accentColor.opacity(0.24) : .clear,
+                radius: 3,
+                y: 1
+            )
+            .contentShape(shape)
+            .scaleEffect(isPressed && !reduceMotion ? 0.96 : 1.0)
+            .onHover { hovering in
+                isHovered = hovering
+            }
+            .animation(ShelfMotion.hover(reduceMotion: reduceMotion), value: isHovered)
+            .animation(ShelfMotion.hover(reduceMotion: reduceMotion), value: isPressed)
+    }
+
+    private var borderGradientColors: [Color] {
+        if reduceTransparency {
+            switch variant {
+            case .prominent:
+                return [palette.accentColor, palette.accentColor]
+            case .selected:
+                return [palette.accentColor.opacity(0.75), palette.accentColor.opacity(0.55)]
+            case .neutral:
+                return [palette.borderColor, palette.borderColor]
+            }
+        }
+        switch variant {
+        case .prominent:
+            return [palette.prominentPillRimTop, palette.prominentPillRimBottom]
+        case .selected:
+            return [palette.accentColor.opacity(0.62), palette.accentColor.opacity(0.32)]
+        case .neutral:
+            return [palette.controlRimTop, palette.controlRimBottom]
+        }
     }
 }
 
@@ -962,8 +1008,6 @@ private struct ShelfDragPillView: View {
     let title: String
     let symbol: String
     let isProminent: Bool
-    let glassID: String
-    let glassNamespace: Namespace.ID
     let helpText: String
     let accessibilityLabel: String
     let accessibilityHint: String
@@ -972,6 +1016,14 @@ private struct ShelfDragPillView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var isHovered = false
+    @State private var isPressed = false
+
+    private var targetScale: CGFloat {
+        guard !reduceMotion else { return 1.0 }
+        if isPressed { return 0.985 }
+        if isHovered { return 1.015 }
+        return 1.0
+    }
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -990,32 +1042,64 @@ private struct ShelfDragPillView: View {
         .padding(.vertical, 7)
         .padding(.horizontal, 10)
         .background {
-            shape.fill(
-                reduceTransparency
-                    ? (isProminent ? palette.accentColor : palette.controlFill)
-                    : .clear
-            )
+            ZStack {
+                if isProminent {
+                    shape.fill(
+                        LinearGradient(
+                            colors: reduceTransparency
+                                ? [palette.accentColor, palette.accentColor]
+                                : [palette.prominentPillTop, palette.prominentPillBottom],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                    if !reduceTransparency {
+                        shape.fill(
+                            LinearGradient(
+                                stops: [
+                                    .init(
+                                        color: Color.white.opacity(palette.isLightTheme ? 0.22 : 0.16),
+                                        location: 0.0
+                                    ),
+                                    .init(color: .clear, location: 0.46)
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                    }
+                } else {
+                    shape.fill(
+                        reduceTransparency
+                            ? (isHovered ? palette.rowHoverFill : palette.controlFill)
+                            : (isHovered ? palette.controlSurfaceHoverFill : palette.controlSurfaceFill)
+                    )
+                }
+
+                if isPressed {
+                    shape.fill(Color.black.opacity(palette.isLightTheme ? 0.10 : 0.14))
+                } else if isHovered && isProminent {
+                    shape.fill(Color.white.opacity(0.10))
+                }
+            }
         }
         .overlay {
             shape
                 .strokeBorder(
-                    reduceTransparency
-                        ? (isHovered ? palette.primaryTextColor.opacity(0.32) : palette.borderColor)
-                        : .clear,
-                    lineWidth: isHovered ? 1.0 : 0.75
+                    LinearGradient(
+                        colors: pillBorderColors,
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: isHovered ? 1.1 : 0.9
                 )
                 .allowsHitTesting(false)
         }
-        .glassEffect(
-            reduceTransparency
-                ? .identity
-                : .regular
-                    .tint(isProminent ? palette.prominentGlassTint : palette.controlGlassTint)
-                    .interactive(),
-            in: shape
+        .shadow(
+            color: isProminent ? palette.accentColor.opacity(reduceTransparency ? 0.0 : 0.26) : .clear,
+            radius: isHovered ? 5 : 3.5,
+            y: 1
         )
-        .glassEffectID(glassID, in: glassNamespace)
-        .glassEffectTransition(reduceMotion ? .materialize : .matchedGeometry)
         .contentShape(shape)
         .overlay {
             ShelfInteractiveDragSource(
@@ -1040,12 +1124,37 @@ private struct ShelfDragPillView: View {
                 },
                 onHoverChanged: { hovering, _, _ in
                     isHovered = hovering
+                },
+                onPressChanged: { pressed in
+                    isPressed = pressed
                 }
             )
         }
-        .scaleEffect(isHovered && !reduceMotion ? 1.015 : 1.0)
+        .scaleEffect(targetScale)
         .help(helpText)
         .animation(ShelfMotion.hover(reduceMotion: reduceMotion), value: isHovered)
+        .animation(ShelfMotion.hover(reduceMotion: reduceMotion), value: isPressed)
+    }
+
+    private var pillBorderColors: [Color] {
+        if reduceTransparency {
+            if isHovered {
+                return [palette.primaryTextColor.opacity(0.32), palette.primaryTextColor.opacity(0.22)]
+            }
+            return isProminent
+                ? [palette.accentColor, palette.accentColor]
+                : [palette.borderColor, palette.borderColor]
+        }
+        if isProminent {
+            return [
+                isHovered ? Color.white.opacity(0.62) : palette.prominentPillRimTop,
+                palette.prominentPillRimBottom
+            ]
+        }
+        return [
+            isHovered ? palette.primaryTextColor.opacity(0.28) : palette.controlRimTop,
+            palette.controlRimBottom
+        ]
     }
 }
 

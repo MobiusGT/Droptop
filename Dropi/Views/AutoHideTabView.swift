@@ -5,7 +5,6 @@ struct AutoHideTabView: View {
     @ObservedObject var store: ShelfStore
     let style: AutoHideTabStyle
     let palette: ResolvedShelfPalette
-    let glassNamespace: Namespace.ID
     var onRequestExpand: (() -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -43,14 +42,28 @@ struct AutoHideTabView: View {
         VStack(spacing: 0) {
             Spacer()
             Capsule()
-                .fill(reduceTransparency ? palette.accentColor : palette.accentColor.opacity(0.32))
-                .frame(width: 6, height: 44)
-                .glassEffect(
-                    reduceTransparency ? .identity : .regular.tint(palette.prominentGlassTint),
-                    in: .capsule
+                .fill(
+                    LinearGradient(
+                        colors: reduceTransparency
+                            ? [palette.accentColor, palette.accentColor]
+                            : [palette.prominentPillTop, palette.prominentPillBottom],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
                 )
-                .glassEffectID("autoHideAnchor", in: glassNamespace)
-                .glassEffectTransition(reduceMotion ? .materialize : .matchedGeometry)
+                .overlay {
+                    Capsule()
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: [palette.prominentPillRimTop, palette.prominentPillRimBottom],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            ),
+                            lineWidth: 0.75
+                        )
+                }
+                .shadow(color: palette.accentColor.opacity(0.32), radius: 3, y: 1)
+                .frame(width: 6, height: 44)
             Spacer()
         }
     }
@@ -71,22 +84,7 @@ struct AutoHideTabView: View {
             }
 
             if !store.items.isEmpty {
-                Text("\(store.items.count)")
-                    .font(.system(size: 11, weight: .semibold, design: .rounded))
-                    .contentTransition(.numericText())
-                    .foregroundStyle(palette.accentForegroundColor)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background {
-                        Capsule()
-                            .fill(reduceTransparency ? palette.accentColor : .clear)
-                    }
-                    .glassEffect(
-                        reduceTransparency ? .identity : .regular.tint(palette.prominentGlassTint),
-                        in: .capsule
-                    )
-                    .glassEffectID("itemCount", in: glassNamespace)
-                    .glassEffectTransition(reduceMotion ? .materialize : .matchedGeometry)
+                accentCountBadge("\(store.items.count)")
             }
 
             Spacer(minLength: 8)
@@ -108,14 +106,21 @@ struct AutoHideTabView: View {
                     .frame(width: 30, height: 30)
                     .background {
                         Circle()
-                            .fill(reduceTransparency ? palette.controlFill : .clear)
+                            .fill(reduceTransparency ? palette.controlFill : palette.controlSurfaceFill)
                     }
-                    .glassEffect(
-                        reduceTransparency ? .identity : .regular.tint(palette.controlGlassTint),
-                        in: .circle
-                    )
-                    .glassEffectID("autoHideAnchor", in: glassNamespace)
-                    .glassEffectTransition(reduceMotion ? .materialize : .matchedGeometry)
+                    .overlay {
+                        Circle()
+                            .strokeBorder(
+                                LinearGradient(
+                                    colors: reduceTransparency
+                                        ? [palette.borderColor, palette.borderColor]
+                                        : [palette.controlRimTop, palette.controlRimBottom],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                ),
+                                lineWidth: 0.85
+                            )
+                    }
             } else {
                 ForEach(shownItems) { item in
                     miniIcon(for: item)
@@ -129,28 +134,46 @@ struct AutoHideTabView: View {
                 }
 
                 if remainingCount > 0 {
-                    Text("+\(remainingCount)")
-                        .font(.system(size: 11, weight: .bold, design: .rounded))
-                        .contentTransition(.numericText())
-                        .foregroundStyle(palette.accentForegroundColor)
-                        .padding(.horizontal, 6.5)
-                        .padding(.vertical, 2)
-                        .background {
-                            Capsule()
-                                .fill(reduceTransparency ? palette.accentColor : .clear)
-                        }
-                        .glassEffect(
-                            reduceTransparency ? .identity : .regular.tint(palette.prominentGlassTint),
-                            in: .capsule
-                        )
-                        .glassEffectID("itemCount", in: glassNamespace)
-                        .glassEffectTransition(reduceMotion ? .materialize : .matchedGeometry)
+                    accentCountBadge("+\(remainingCount)")
                 }
             }
 
             Spacer(minLength: 8)
         }
         .padding(.vertical, 6)
+    }
+
+    private func accentCountBadge(_ label: String) -> some View {
+        Text(label)
+            .font(.system(size: 11, weight: .bold, design: .rounded))
+            .contentTransition(.numericText())
+            .foregroundStyle(palette.accentForegroundColor)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background {
+                Capsule()
+                    .fill(
+                        LinearGradient(
+                            colors: reduceTransparency
+                                ? [palette.accentColor, palette.accentColor]
+                                : [palette.prominentPillTop, palette.prominentPillBottom],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+            }
+            .overlay {
+                Capsule()
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [palette.prominentPillRimTop, palette.prominentPillRimBottom],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: 0.75
+                    )
+            }
+            .shadow(color: palette.accentColor.opacity(0.24), radius: 2, y: 1)
     }
 
     @ViewBuilder

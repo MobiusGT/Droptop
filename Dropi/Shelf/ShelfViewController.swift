@@ -62,8 +62,9 @@ final class ShelfViewController: NSHostingController<ShelfContentView>, QLPrevie
         super.cancelOperation(sender)
     }
 
-    /// Synchronizes the enclosing `ShelfWindow`'s `NSGlassEffectView` tint and Reduce Transparency
-    /// fallback surface whenever theme, random assignment, color variation, or system accent updates.
+    /// Synchronizes the enclosing `ShelfWindow`'s appearance, untinted `NSGlassEffectView`
+    /// backing, and Reduce Transparency fallback surface whenever theme, random assignment,
+    /// color variation, or system accent updates.
     func syncWindowSurfacePalette(
         selectedTheme: ShelfTheme? = nil,
         assignedRandomTheme: ShelfTheme?? = nil,
@@ -75,7 +76,8 @@ final class ShelfViewController: NSHostingController<ShelfContentView>, QLPrevie
         let effectiveTheme: ShelfTheme
         if themeSetting.isRandomTheme {
             let resolvedRandom = assignedRandomTheme ?? store.assignedRandomTheme
-            effectiveTheme = resolvedRandom ?? .systemGlass
+            effectiveTheme = resolvedRandom
+                ?? themeSetting.fallbackConcreteTheme(isSystemDarkMode: ShelfTheme.isSystemDarkMode)
         } else {
             effectiveTheme = themeSetting
         }

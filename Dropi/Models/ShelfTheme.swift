@@ -126,9 +126,23 @@ struct ResolvedShelfPalette {
     let preferredColorScheme: ColorScheme?
     let nsAppearance: NSAppearance?
     let backgroundTint: Color
-    /// Harmonized tint color for AppKit `NSGlassEffectView.tintColor`.
-    /// `nil` on untinted System Glass so macOS 27 Liquid Glass adapts purely to the backdrop.
+    /// Kept `nil` for `NSGlassEffectView.tintColor` because macOS 27 desaturates
+    /// `NSGlassEffectView.tintColor` to neutral gray on non-key `.nonactivatingPanel` windows
+    /// and snaps it back on when clicked. Theme color is rendered consistently via the explicit
+    /// surface-wash tokens below over the untinted `NSGlassEffectView` refractive backing.
     let nsGlassTintColor: NSColor?
+    /// Explicit resolved sRGB surface tint color for themed shelves (and varied System Glass),
+    /// or `nil` for untinted System Glass.
+    let nsSurfaceTintColor: NSColor?
+    /// Explicit vertical gradient wash rendered over the untinted `NSGlassEffectView` backing
+    /// so Dark and Light themes look 100% consistent in both inactive and active window states.
+    let surfaceTopWash: Color
+    let surfaceBottomWash: Color
+    /// Subtle top-edge specular sheen layered over the shelf surface.
+    let surfaceSpecularTop: Color
+    /// Tinted specular rim border gradient framing the shelf perimeter.
+    let surfaceRimTop: Color
+    let surfaceRimBottom: Color
     /// Base opaque surface color for AppKit Reduce Transparency fallback.
     let nsOpaqueFallbackColor: NSColor
     /// Optional subtle accent tint blended into `nsOpaqueFallbackColor` on System Glass
@@ -138,10 +152,22 @@ struct ResolvedShelfPalette {
     let opaqueVariationFraction: CGFloat
     /// SwiftUI opaque surface color for Reduce Transparency fallback controls and chrome.
     let opaqueFallbackColor: Color
-    /// Subtle tint for neutral SwiftUI `.glassEffect` controls harmonized with themed shelves.
+    /// Subtle tint for neutral chrome controls harmonized with themed shelves.
     let controlGlassTint: Color?
-    /// Semantic accent tint for prominent interactive SwiftUI `.glassEffect` controls.
+    /// Semantic accent tint for prominent interactive controls.
     let prominentGlassTint: Color
+    /// Explicit active/inactive-invariant prominent pill fill gradient (`Drag Item`/`Drag All`,
+    /// inline `Undo`, pinned `Pin`, Auto-Hide handle bar & badges).
+    let prominentPillTop: Color
+    let prominentPillBottom: Color
+    let prominentPillRimTop: Color
+    let prominentPillRimBottom: Color
+    /// Explicit active/inactive-invariant neutral chrome pill surface (`Close`, `Hide`, `Pin`,
+    /// `All`, `Copy`, `Paste`, item-count capsule, secondary drag pill).
+    let controlSurfaceFill: Color
+    let controlSurfaceHoverFill: Color
+    let controlRimTop: Color
+    let controlRimBottom: Color
     let primaryTextColor: Color
     let secondaryTextColor: Color
     let tertiaryTextColor: Color
@@ -309,6 +335,22 @@ enum ShelfTheme: String, CaseIterable, Identifiable, Sendable {
             return [.systemGlass] + base
         default:
             return [self]
+        }
+    }
+
+    /// Deterministic concrete fallback used if a random mode's per-shelf assignment is ever
+    /// transiently `nil`, ensuring `Random Dark` and `Random Light` never collapse to monochrome
+    /// System Glass fallback.
+    func fallbackConcreteTheme(isSystemDarkMode: Bool) -> ShelfTheme {
+        switch self {
+        case .randomDark:
+            return Self.darkThemes.first ?? .midnight
+        case .randomLight:
+            return Self.lightThemes.first ?? .frostedLight
+        case .random, .randomSystem:
+            return .systemGlass
+        default:
+            return self
         }
     }
 
@@ -705,16 +747,19 @@ enum ShelfTheme: String, CaseIterable, Identifiable, Sendable {
         let scale = (variation == .identity) ? 0.0 : level.multiplier
 
         guard let spec else {
+            let baseSystemAcc = NSColor.controlAccentColor.usingColorSpace(.sRGB)
+                ?? NSColor(srgbRed: 0.14, green: 0.48, blue: 0.96, alpha: 1.0)
             let glassTint: Color
-            let nsGlassTint: NSColor?
+            let surfaceTintNS: NSColor?
+            let surfaceTopWash: Color
+            let surfaceBottomWash: Color
             let opaqueVariationTint: NSColor?
             let opaqueVariationFraction: CGFloat
             let controlGlassTint: Color?
             let accentNS: NSColor
             if scale > 0 {
-                let baseAcc = NSColor.controlAccentColor.usingColorSpace(.sRGB) ?? NSColor(red: 0.2, green: 0.5, blue: 0.95, alpha: 1.0)
                 let shiftedAcc = Self.shiftedHSBColor(
-                    baseAcc,
+                    baseSystemAcc,
                     hueDelta: variation.hueDelta * 1.4 * scale,
                     satDelta: variation.saturationDelta * scale,
                     brightDelta: variation.brightnessDelta * scale,
@@ -722,34 +767,56 @@ enum ShelfTheme: String, CaseIterable, Identifiable, Sendable {
                     maxBrightness: 0.94
                 )
                 accentNS = shiftedAcc
-                let washOpacity: CGFloat = min(0.38, 0.12 * scale + 0.02)
+                let washOpacity: CGFloat = min(0.36, 0.11 * scale + 0.02)
                 glassTint = Color(nsColor: shiftedAcc).opacity(washOpacity)
-                nsGlassTint = shiftedAcc.withAlphaComponent(min(0.30, 0.09 * scale + 0.04))
+                surfaceTintNS = shiftedAcc.withAlphaComponent(washOpacity)
+                surfaceTopWash = Color(nsColor: shiftedAcc).opacity(min(0.28, 0.08 * scale + 0.02))
+                surfaceBottomWash = Color(nsColor: shiftedAcc).opacity(washOpacity)
                 opaqueVariationTint = shiftedAcc
                 opaqueVariationFraction = min(0.24, 0.07 * scale + 0.03)
                 controlGlassTint = Color(nsColor: shiftedAcc).opacity(min(0.20, 0.06 * scale + 0.02))
             } else {
-                accentNS = .controlAccentColor
+                accentNS = baseSystemAcc
                 glassTint = .clear
-                nsGlassTint = nil
+                surfaceTintNS = nil
+                surfaceTopWash = .clear
+                surfaceBottomWash = .clear
                 opaqueVariationTint = nil
                 opaqueVariationFraction = 0.0
                 controlGlassTint = nil
             }
-            let accentSwiftUI = scale == 0 ? Color.accentColor : Color(nsColor: accentNS)
+            // Resolve sRGB accent components explicitly so prominent pills never desaturate
+            // to monochrome gray when the floating panel is inactive.
+            let accentSwiftUI = Color(nsColor: accentNS)
+            let pillTopNS = accentNS.blended(withFraction: 0.12, of: .white) ?? accentNS
+            let pillBottomNS = accentNS.blended(withFraction: 0.06, of: .black) ?? accentNS
             return ResolvedShelfPalette(
                 isSystemGlass: true,
                 isLightTheme: self == .randomLight,
                 preferredColorScheme: self.preferredColorScheme,
                 nsAppearance: self.nsAppearance,
                 backgroundTint: glassTint,
-                nsGlassTintColor: nsGlassTint,
+                nsGlassTintColor: nil,
+                nsSurfaceTintColor: surfaceTintNS,
+                surfaceTopWash: surfaceTopWash,
+                surfaceBottomWash: surfaceBottomWash,
+                surfaceSpecularTop: Color.white.opacity(scale > 0 ? 0.08 : 0.0),
+                surfaceRimTop: Color.primary.opacity(0.20),
+                surfaceRimBottom: Color.primary.opacity(0.08),
                 nsOpaqueFallbackColor: .windowBackgroundColor,
                 nsOpaqueVariationTint: opaqueVariationTint,
                 opaqueVariationFraction: opaqueVariationFraction,
                 opaqueFallbackColor: Color(nsColor: .windowBackgroundColor),
                 controlGlassTint: controlGlassTint,
-                prominentGlassTint: accentSwiftUI.opacity(0.86),
+                prominentGlassTint: accentSwiftUI.opacity(0.92),
+                prominentPillTop: Color(nsColor: pillTopNS).opacity(0.96),
+                prominentPillBottom: Color(nsColor: pillBottomNS).opacity(0.94),
+                prominentPillRimTop: Color.white.opacity(0.38),
+                prominentPillRimBottom: Color.white.opacity(0.08),
+                controlSurfaceFill: Color.primary.opacity(0.085),
+                controlSurfaceHoverFill: Color.primary.opacity(0.15),
+                controlRimTop: Color.primary.opacity(0.20),
+                controlRimBottom: Color.primary.opacity(0.08),
                 primaryTextColor: .primary,
                 secondaryTextColor: .secondary,
                 tertiaryTextColor: Color.secondary.opacity(0.75),
@@ -816,16 +883,48 @@ enum ShelfTheme: String, CaseIterable, Identifiable, Sendable {
             ? Color(red: 0.11, green: 0.12, blue: 0.16)
             : Color(red: 0.96, green: 0.97, blue: 0.99)
         let secondaryText = spec.isLight
-            ? Color(red: 0.33, green: 0.35, blue: 0.41)
+            ? Color(red: 0.31, green: 0.33, blue: 0.40)
             : Color(red: 0.74, green: 0.78, blue: 0.85)
         let accentSwiftUI = Color(nsColor: finalAccNS)
-        let border = accentSwiftUI.opacity(spec.isLight ? 0.25 : 0.34)
-        let glassTintAlpha: CGFloat = spec.isLight
-            ? min(0.74, max(0.60, spec.bgAlpha - 0.19))
-            : min(0.74, max(0.60, spec.bgAlpha - 0.16))
-        let nsGlassTint = finalBgNS.withAlphaComponent(glassTintAlpha)
+        let border = accentSwiftUI.opacity(spec.isLight ? 0.28 : 0.34)
         let opaqueSurfaceNS = finalBgNS.withAlphaComponent(1.0)
         let controlGlassTint = Color(nsColor: finalBgNS).opacity(spec.isLight ? 0.32 : 0.36)
+
+        // Explicit translucent theme wash over untinted `NSGlassEffectView`:
+        // - Keeps genuine behind-window macOS 27 Liquid Glass refraction visible
+        // - Preserves rich Dark themes and luminous pastel Light themes even when inactive
+        //   over dark wallpapers or other apps, with zero color jump when focused.
+        let surfaceTopNS: NSColor
+        let surfaceBottomNS: NSColor
+        let surfaceTopAlpha: CGFloat
+        let surfaceBottomAlpha: CGFloat
+        if spec.isLight {
+            surfaceTopNS = finalBgNS.blended(withFraction: 0.14, of: .white) ?? finalBgNS
+            surfaceBottomNS = finalBgNS.blended(withFraction: spec.isNeutral ? 0.0 : 0.05, of: finalAccNS) ?? finalBgNS
+            surfaceTopAlpha = min(0.84, max(0.76, spec.bgAlpha - 0.13))
+            surfaceBottomAlpha = min(0.90, max(0.84, spec.bgAlpha - 0.05))
+        } else {
+            surfaceTopNS = finalBgNS.blended(withFraction: spec.isNeutral ? 0.03 : 0.07, of: finalAccNS) ?? finalBgNS
+            surfaceBottomNS = finalBgNS
+            surfaceTopAlpha = min(0.78, max(0.70, spec.bgAlpha - 0.14))
+            surfaceBottomAlpha = min(0.86, max(0.79, spec.bgAlpha - 0.06))
+        }
+        let surfaceTintNS = finalBgNS.withAlphaComponent(surfaceBottomAlpha)
+
+        // Prominent accent pill vertical gradient + specular rim (100% active/inactive invariant).
+        let pillTopNS = finalAccNS.blended(withFraction: spec.isLight ? 0.10 : 0.12, of: .white) ?? finalAccNS
+        let pillBottomNS = finalAccNS.blended(withFraction: spec.isLight ? 0.07 : 0.04, of: .black) ?? finalAccNS
+
+        // Neutral chrome pill surface (`Close`, `Hide`, unpinned `Pin`, `All`, `Copy`, `itemCount`).
+        let controlBaseNS: NSColor
+        let controlHoverNS: NSColor
+        if spec.isLight {
+            controlBaseNS = finalBgNS.blended(withFraction: 0.52, of: .white) ?? .white
+            controlHoverNS = finalBgNS.blended(withFraction: 0.72, of: .white) ?? .white
+        } else {
+            controlBaseNS = finalBgNS.blended(withFraction: 0.18, of: .white) ?? finalBgNS
+            controlHoverNS = finalBgNS.blended(withFraction: 0.28, of: .white) ?? finalBgNS
+        }
 
         return ResolvedShelfPalette(
             isSystemGlass: false,
@@ -833,16 +932,32 @@ enum ShelfTheme: String, CaseIterable, Identifiable, Sendable {
             preferredColorScheme: spec.isLight ? .light : .dark,
             nsAppearance: spec.isLight ? NSAppearance(named: .aqua) : NSAppearance(named: .darkAqua),
             backgroundTint: Color(nsColor: finalBgNS).opacity(spec.bgAlpha),
-            nsGlassTintColor: nsGlassTint,
+            nsGlassTintColor: nil,
+            nsSurfaceTintColor: surfaceTintNS,
+            surfaceTopWash: Color(nsColor: surfaceTopNS).opacity(surfaceTopAlpha),
+            surfaceBottomWash: Color(nsColor: surfaceBottomNS).opacity(surfaceBottomAlpha),
+            surfaceSpecularTop: spec.isLight ? Color.white.opacity(0.38) : Color.white.opacity(0.08),
+            surfaceRimTop: spec.isLight
+                ? Color.white.opacity(0.76)
+                : Color(nsColor: finalAccNS.blended(withFraction: 0.55, of: .white) ?? finalAccNS).opacity(0.32),
+            surfaceRimBottom: accentSwiftUI.opacity(spec.isLight ? 0.30 : 0.24),
             nsOpaqueFallbackColor: opaqueSurfaceNS,
             nsOpaqueVariationTint: nil,
             opaqueVariationFraction: 0.0,
             opaqueFallbackColor: Color(nsColor: opaqueSurfaceNS),
             controlGlassTint: controlGlassTint,
-            prominentGlassTint: accentSwiftUI.opacity(0.86),
+            prominentGlassTint: accentSwiftUI.opacity(0.92),
+            prominentPillTop: Color(nsColor: pillTopNS).opacity(0.96),
+            prominentPillBottom: Color(nsColor: pillBottomNS).opacity(0.94),
+            prominentPillRimTop: Color.white.opacity(spec.isLight ? 0.46 : 0.36),
+            prominentPillRimBottom: Color.white.opacity(0.08),
+            controlSurfaceFill: Color(nsColor: controlBaseNS).opacity(spec.isLight ? 0.68 : 0.56),
+            controlSurfaceHoverFill: Color(nsColor: controlHoverNS).opacity(spec.isLight ? 0.86 : 0.72),
+            controlRimTop: spec.isLight ? Color.white.opacity(0.88) : Color.white.opacity(0.24),
+            controlRimBottom: spec.isLight ? Color.black.opacity(0.12) : Color.white.opacity(0.08),
             primaryTextColor: primaryText,
             secondaryTextColor: secondaryText,
-            tertiaryTextColor: secondaryText.opacity(spec.isLight ? 0.80 : 0.74),
+            tertiaryTextColor: secondaryText.opacity(spec.isLight ? 0.82 : 0.74),
             accentColor: accentSwiftUI,
             accentForegroundColor: spec.darkAccentForeground ? Color(red: 0.06, green: 0.09, blue: 0.11) : .white,
             nsAccentColor: finalAccNS,
