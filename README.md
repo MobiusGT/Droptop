@@ -2,7 +2,7 @@
 <h1 align="center">Laplace's Box</h1>
 
 <p align="center">
-  Park files, links, and text on floating shelves, then drag them into another app or Space.<br>
+  Park files, links, and text on floating shelves, then drag them into another app or Space. Formerly known as DropTop.<br>
   <strong>macOS 27.0+ · Apple Silicon only</strong>
 </p>
 
